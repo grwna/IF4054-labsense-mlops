@@ -1,14 +1,25 @@
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 import gzip
 import json
 import logging
 import os
 from pathlib import Path
+from prometheus_client import REGISTRY
+import pyarrow.parquet as pq
 from pydantic import ValidationError
 import pytest
 import yaml
-from labsense.contracts import ChaosScenario, SensorReadingContract, TruthLogEntry
+from labsense.contracts import ChaosScenario, DLQEnvelope, SensorReadingContract, TruthLogEntry
 from labsense.ingestion.chaos import MAX_DELAY_MINUTES, ChaosInjector
+from labsense.ingestion.ingestor import (
+    RAW_PARQUET_SCHEMA,
+    BrokerMessage,
+    IngestorConfig,
+    _build_arg_parser as _build_ingestor_arg_parser,
+    _config_from_args as _ingestor_config_from_args,
+    run_ingestor,
+)
 from labsense.ingestion.streamer import (
     MALFORMED_KEY,
     StreamerConfig,
@@ -593,3 +604,399 @@ def test_streamer_config_validation_and_cli_mapping(tmp_path: Path) -> None:
     assert cfg.speed_factor == 120.0
     assert cfg.seed == 7
     assert cfg.max_events == 10
+
+
+class InMemoryConsumer:
+    def __init__(
+        self,
+        events: Sequence[BrokerMessage | None | BaseException],
+        log: list[str] | None = None,
+    ) -> None:
+        self._events = list(events)
+        self._index = 0
+        self._log = log
+        self.commit_calls = 0
+        self.closed = False
+
+    def poll(self, timeout_seconds: float) -> BrokerMessage | None:
+        _ = timeout_seconds
+        if self._index >= len(self._events):
+            return None
+        event = self._events[self._index]
+        self._index += 1
+        if isinstance(event, BaseException):
+            raise event
+        return event
+
+    def commit_sync(self) -> None:
+        self.commit_calls += 1
+        if self._log is not None:
+            self._log.append("commit_sync")
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _broker_msg(payload: bytes | None, offset: int, partition: int = 0) -> BrokerMessage:
+    return BrokerMessage(raw_value=payload, topic="sensor-raw", partition=partition, offset=offset)
+
+
+def test_ingestor_edge_contract_dlq_extreme_temps_and_metrics(tmp_path: Path) -> None:
+    events_log: list[str] = []
+
+    class TrackingProducer(InMemoryProducer):
+        def flush(self, timeout_seconds: float = 10.0) -> None:
+            super().flush(timeout_seconds)
+            events_log.append("dlq_flush")
+
+    normal = _reading(0, moteid=1, temperature=21.5).model_dump_json().encode("utf-8")
+    hot_spike = _reading(5, moteid=2, temperature=122.15).model_dump_json().encode("utf-8")
+    cold_spike = _reading(10, moteid=3, temperature=-40.0).model_dump_json().encode("utf-8")
+    missing_fields = json.dumps(
+        {"event_time": "2004-03-17T08:00:00Z", "send_time": "2026-12-23T10:00:00Z", "epoch": 1, "moteid": 1}
+    ).encode("utf-8")
+    bad_temp = _reading(11, moteid=4).model_dump(mode="json")
+    bad_temp["temperature"] = "ERR"
+    bad_mote = _reading(12, moteid=5).model_dump(mode="json")
+    bad_mote["moteid"] = 999
+    nan_temp = _reading(13, moteid=6).model_dump(mode="json")
+    nan_temp["temperature"] = "NaN"
+    bad_ts = _reading(14, moteid=7).model_dump(mode="json")
+    bad_ts["event_time"] = "not-a-timestamp"
+
+    messages: list[BrokerMessage | None | BaseException] = [
+        _broker_msg(normal, 0),
+        _broker_msg(hot_spike, 1),
+        _broker_msg(cold_spike, 2),
+        _broker_msg(None, 3),
+        _broker_msg(b"\xff\xfe", 4),
+        _broker_msg(b"{broken", 5),
+        _broker_msg(missing_fields, 6),
+        _broker_msg(json.dumps(bad_temp).encode("utf-8"), 7),
+        _broker_msg(json.dumps(bad_mote).encode("utf-8"), 8),
+        _broker_msg(json.dumps(nan_temp).encode("utf-8"), 9),
+        _broker_msg(json.dumps(bad_ts).encode("utf-8"), 10),
+    ]
+    valid_before = REGISTRY.get_sample_value("labsense_ingest_valid_total") or 0.0
+    dlq_nan_before = REGISTRY.get_sample_value("labsense_ingest_dlq_total", {"reason": "value_error"}) or 0.0
+    latency_before = REGISTRY.get_sample_value("labsense_ingest_batch_latency_seconds_count") or 0.0
+
+    consumer = InMemoryConsumer(messages, log=events_log)
+    dlq_prod = TrackingProducer()
+    raw_dir, dlq_dir = tmp_path / "raw", tmp_path / "dlq"
+    run_ingestor(
+        IngestorConfig(raw_dir=raw_dir, dlq_dir=dlq_dir, metrics_port=None, max_messages=len(messages)),
+        consumer=consumer,
+        dlq_producer=dlq_prod,
+    )
+
+    assert consumer.commit_calls == 1 and consumer.closed
+    assert events_log == ["dlq_flush", "commit_sync"]
+
+    parquet_files = list(raw_dir.rglob("*.parquet"))
+    assert len(parquet_files) == 1
+    pf = pq.ParquetFile(parquet_files[0])
+    assert pf.metadata.row_group(0).column(0).compression == "ZSTD"
+    table = pf.read()
+    assert table.schema == RAW_PARQUET_SCHEMA
+    assert sorted(table.column("temperature").to_pylist()) == pytest.approx([-40.0, 21.5, 122.15])
+    assert all(isinstance(eid, str) and len(eid) == 64 for eid in table.column("event_id").to_pylist())
+
+    assert len(dlq_prod.messages) == 8 and dlq_prod.flush_calls == 1
+    assert all(topic == "sensor-dlq" for topic, _, _ in dlq_prod.messages)
+    envelopes = [DLQEnvelope.model_validate_json(payload) for _, _, payload in dlq_prod.messages]
+    assert {e.reason for e in envelopes} == {
+        "empty_payload",
+        "decode_error",
+        "json_invalid",
+        "missing",
+        "float_parsing",
+        "less_than_equal",
+        "value_error",
+        "datetime_from_date_parsing",
+    }
+    assert all(e.errors and e.topic == "sensor-raw" for e in envelopes)
+
+    dlq_files = list(dlq_dir.glob("dlq_*.jsonl"))
+    assert len(dlq_files) == 1
+    disk_envelopes = [
+        DLQEnvelope.model_validate_json(line) for line in dlq_files[0].read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(disk_envelopes) == 8
+
+    assert (REGISTRY.get_sample_value("labsense_ingest_valid_total") or 0.0) - valid_before == 3.0
+    assert (
+        REGISTRY.get_sample_value("labsense_ingest_dlq_total", {"reason": "value_error"}) or 0.0
+    ) - dlq_nan_before == 1.0
+    assert (REGISTRY.get_sample_value("labsense_ingest_batch_latency_seconds_count") or 0.0) - latency_before >= 1.0
+
+
+def test_ingestor_dedup_c08_preserves_event_id_and_immutable_late_partitions(tmp_path: Path) -> None:
+    sample_first = SAMPLE_RAW_JSONL.read_text(encoding="utf-8").splitlines()[0]
+    expected_sample_id = json.loads(sample_first)["event_id"]
+    dup_no_id = _reading(0, moteid=7, temperature=20.5).model_dump_json()
+    late_08 = _reading(5, moteid=7, temperature=20.7).model_dump_json()
+    tz_shifted = json.dumps(
+        {
+            "event_time": "2004-03-17T23:30:00-05:00",
+            "send_time": "2026-12-23T10:05:00Z",
+            "epoch": 99,
+            "moteid": 8,
+            "temperature": 22.0,
+            "humidity": 41.0,
+            "light": 50.0,
+            "voltage": 2.68,
+        }
+    )
+
+    raw_dir, dlq_dir = tmp_path / "raw", tmp_path / "dlq"
+    batch1_msgs = [
+        _broker_msg(sample_first.encode("utf-8"), 0),
+        _broker_msg(sample_first.encode("utf-8"), 1),
+        _broker_msg(dup_no_id.encode("utf-8"), 2),
+        _broker_msg(dup_no_id.encode("utf-8"), 3),
+    ]
+    run_ingestor(
+        IngestorConfig(raw_dir=raw_dir, dlq_dir=dlq_dir, max_batch_records=4, metrics_port=None, max_messages=4),
+        consumer=InMemoryConsumer(batch1_msgs),
+        dlq_producer=InMemoryProducer(),
+    )
+    hour08_dir = raw_dir / "event_date=2004-03-17" / "event_hour=08"
+    first_hour08_files = list(hour08_dir.glob("batch_*.parquet"))
+    assert len(first_hour08_files) == 1
+    first_bytes = first_hour08_files[0].read_bytes()
+
+    batch2_msgs = [_broker_msg(late_08.encode("utf-8"), 4), _broker_msg(tz_shifted.encode("utf-8"), 5)]
+    run_ingestor(
+        IngestorConfig(raw_dir=raw_dir, dlq_dir=dlq_dir, max_batch_records=2, metrics_port=None, max_messages=2),
+        consumer=InMemoryConsumer(batch2_msgs),
+        dlq_producer=InMemoryProducer(),
+    )
+    assert len(list(hour08_dir.glob("batch_*.parquet"))) == 2
+    assert first_hour08_files[0].read_bytes() == first_bytes
+    assert len(list((raw_dir / "event_date=2004-03-18" / "event_hour=04").glob("batch_*.parquet"))) == 1
+
+    full_table = pq.read_table(raw_dir)
+    assert full_table.num_rows == 4
+    assert expected_sample_id in full_table.column("event_id").to_pylist()
+    assert not list(raw_dir.rglob("*.tmp"))
+
+
+def test_streamer_to_ingestor_c07_and_c09_truth_log_match(tmp_path: Path) -> None:
+    dataset = tmp_path / "stream.txt"
+    base = datetime(2004, 3, 17, 8, 0, 0, tzinfo=timezone.utc)
+    dataset.write_text(
+        "\n".join(
+            f"{(base + timedelta(minutes=2 * i)).strftime('%Y-%m-%d %H:%M:%S')}.0 {i} {(i % 5) + 1} 20.5 40.0 50.0 2.68"
+            for i in range(40)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    c07_yaml = tmp_path / "c07.yaml"
+    _write_yaml(
+        c07_yaml,
+        {
+            "enabled": True,
+            "scenario_id": "C07_corrupt_live",
+            "fault_type": "corrupt",
+            "target_motes": [],
+            "magnitude": 0.3,
+            "duration_minutes": 120,
+            "seed": 107,
+        },
+    )
+    c07_truth = tmp_path / "c07_truth.jsonl"
+    c07_prod = InMemoryProducer()
+    run_streamer(
+        StreamerConfig(
+            dataset_path=dataset,
+            scenario_path=c07_yaml,
+            truth_log_path=c07_truth,
+            session_path=tmp_path / "c07_sess.json",
+            seed=1,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=c07_prod,
+        sleep_fn=lambda _: None,
+    )
+    c07_raw, c07_dlq_dir = tmp_path / "c07_raw", tmp_path / "c07_dlq"
+    c07_dlq_prod = InMemoryProducer()
+    c07_broker_msgs = [_broker_msg(payload.encode("utf-8"), i) for i, (_, _, payload) in enumerate(c07_prod.messages)]
+    run_ingestor(
+        IngestorConfig(
+            raw_dir=c07_raw,
+            dlq_dir=c07_dlq_dir,
+            max_batch_records=10,
+            metrics_port=None,
+            max_messages=len(c07_broker_msgs),
+        ),
+        consumer=InMemoryConsumer(c07_broker_msgs),
+        dlq_producer=c07_dlq_prod,
+    )
+    c07_truth_ids = [
+        TruthLogEntry.model_validate_json(line).event_id
+        for line in c07_truth.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    c07_dlq_ids = [
+        json.loads(DLQEnvelope.model_validate_json(p).raw_payload)["event_id"] for _, _, p in c07_dlq_prod.messages
+    ]
+    assert c07_truth_ids and c07_dlq_ids == c07_truth_ids
+    assert pq.read_table(c07_raw).num_rows == len(c07_prod.messages) - len(c07_truth_ids)
+
+    c09_yaml = tmp_path / "c09.yaml"
+    _write_yaml(
+        c09_yaml,
+        {
+            "enabled": True,
+            "scenario_id": "C09_late_shuffle_live",
+            "fault_type": "late_shuffle",
+            "target_motes": [],
+            "magnitude": 0.35,
+            "duration_minutes": 15,
+            "seed": 109,
+        },
+    )
+    c09_truth = tmp_path / "c09_truth.jsonl"
+    c09_prod = InMemoryProducer()
+    run_streamer(
+        StreamerConfig(
+            dataset_path=dataset,
+            scenario_path=c09_yaml,
+            truth_log_path=c09_truth,
+            session_path=tmp_path / "c09_sess.json",
+            seed=1,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=c09_prod,
+        sleep_fn=lambda _: None,
+    )
+    c09_raw = tmp_path / "c09_raw"
+    c09_dlq_prod = InMemoryProducer()
+    c09_broker_msgs = [_broker_msg(payload.encode("utf-8"), i) for i, (_, _, payload) in enumerate(c09_prod.messages)]
+    run_ingestor(
+        IngestorConfig(
+            raw_dir=c09_raw,
+            dlq_dir=tmp_path / "c09_dlq",
+            max_batch_records=8,
+            metrics_port=None,
+            max_messages=len(c09_broker_msgs),
+        ),
+        consumer=InMemoryConsumer(c09_broker_msgs),
+        dlq_producer=c09_dlq_prod,
+    )
+    assert c09_dlq_prod.messages == []
+    c09_table = pq.read_table(c09_raw)
+    c09_rows = {row["event_id"]: row for row in c09_table.to_pylist()}
+    c09_truth_entries = [
+        TruthLogEntry.model_validate_json(line)
+        for line in c09_truth.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert c09_truth_entries and c09_table.num_rows == len(c09_prod.messages)
+    for entry in c09_truth_entries:
+        assert entry.event_time is not None
+        row = c09_rows[str(entry.event_id)]
+        assert row["send_time"] > row["event_time"]
+        assert str(row["event_date"]) == entry.event_time.strftime("%Y-%m-%d")
+        assert int(row["event_hour"]) == entry.event_time.hour
+        expected_dir = c09_raw / f"event_date={entry.event_time:%Y-%m-%d}" / f"event_hour={entry.event_time:%H}"
+        assert entry.event_id in pq.read_table(expected_dir).column("event_id").to_pylist()
+
+
+def test_ingestor_age_flush_sigint_zero_loss_and_cli(tmp_path: Path) -> None:
+    raw_dir, dlq_dir = tmp_path / "raw", tmp_path / "dlq"
+    clock_ticks = iter([0.0, 2.5, 5.0, 5.1])
+    age_consumer = InMemoryConsumer(
+        [
+            _broker_msg(_reading(0).model_dump_json().encode("utf-8"), 0),
+            None,
+            None,
+            _broker_msg(_reading(1).model_dump_json().encode("utf-8"), 1),
+        ]
+    )
+    run_ingestor(
+        IngestorConfig(
+            raw_dir=raw_dir,
+            dlq_dir=dlq_dir,
+            max_batch_records=500,
+            max_batch_age_seconds=2.0,
+            metrics_port=None,
+            max_messages=2,
+        ),
+        consumer=age_consumer,
+        dlq_producer=InMemoryProducer(),
+        clock_fn=lambda: next(clock_ticks),
+    )
+    assert age_consumer.commit_calls == 2 and pq.read_table(raw_dir).num_rows == 2
+
+    sig_raw = tmp_path / "sig_raw"
+    sig_consumer = InMemoryConsumer(
+        [_broker_msg(_reading(2).model_dump_json().encode("utf-8"), 0), KeyboardInterrupt()]
+    )
+    run_ingestor(
+        IngestorConfig(raw_dir=sig_raw, dlq_dir=tmp_path / "sig_dlq", metrics_port=None),
+        consumer=sig_consumer,
+        dlq_producer=InMemoryProducer(),
+    )
+    assert sig_consumer.commit_calls == 1 and sig_consumer.closed and pq.read_table(sig_raw).num_rows == 1
+
+    class FailingProducer(InMemoryProducer):
+        def flush(self, timeout_seconds: float = 10.0) -> None:
+            raise RuntimeError("broker unreachable")
+
+    fail_consumer = InMemoryConsumer([_broker_msg(b"{bad", 0)])
+    with pytest.raises(RuntimeError, match="broker unreachable"):
+        run_ingestor(
+            IngestorConfig(raw_dir=tmp_path / "f_raw", dlq_dir=tmp_path / "f_dlq", metrics_port=None, max_messages=1),
+            consumer=fail_consumer,
+            dlq_producer=FailingProducer(),
+        )
+    assert fail_consumer.commit_calls == 0 and fail_consumer.closed
+
+    zero_consumer = InMemoryConsumer([_broker_msg(_reading(0).model_dump_json().encode("utf-8"), 0)])
+    run_ingestor(
+        IngestorConfig(raw_dir=tmp_path / "z_raw", dlq_dir=tmp_path / "z_dlq", metrics_port=None, max_messages=0),
+        consumer=zero_consumer,
+        dlq_producer=InMemoryProducer(),
+    )
+    assert zero_consumer.commit_calls == 0 and zero_consumer.closed and not (tmp_path / "z_raw").exists()
+
+    with pytest.raises(ValueError, match="max_batch_records"):
+        run_ingestor(
+            IngestorConfig(max_batch_records=0, metrics_port=None),
+            consumer=zero_consumer,
+            dlq_producer=InMemoryProducer(),
+        )
+    with pytest.raises(ValueError, match="max_batch_age_seconds"):
+        run_ingestor(
+            IngestorConfig(max_batch_age_seconds=0.0, metrics_port=None),
+            consumer=zero_consumer,
+            dlq_producer=InMemoryProducer(),
+        )
+    with pytest.raises(ValueError, match="max_messages"):
+        run_ingestor(
+            IngestorConfig(max_messages=-1, metrics_port=None), consumer=zero_consumer, dlq_producer=InMemoryProducer()
+        )
+    with pytest.raises(ValueError, match="metrics_port"):
+        run_ingestor(IngestorConfig(metrics_port=70000), consumer=zero_consumer, dlq_producer=InMemoryProducer())
+
+    args = _build_ingestor_arg_parser().parse_args(
+        [
+            "--raw-dir",
+            str(tmp_path / "r"),
+            "--dlq-dir",
+            str(tmp_path / "d"),
+            "--max-batch-records",
+            "25",
+            "--metrics-port",
+            "0",
+            "--max-messages",
+            "10",
+        ]
+    )
+    ing_cfg = _ingestor_config_from_args(args)
+    assert ing_cfg.raw_dir == tmp_path / "r" and ing_cfg.dlq_dir == tmp_path / "d"
+    assert ing_cfg.max_batch_records == 25 and ing_cfg.metrics_port is None and ing_cfg.max_messages == 10
