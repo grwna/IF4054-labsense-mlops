@@ -4,10 +4,10 @@ Automated DataOps–MLOps platform for environmental sensor fault detection on t
 
 ## Quick Start
 
-Start the shared base infrastructure from a clean state:
+Start the full local stack from a clean state:
 
 ```bash
-docker compose up -d
+docker compose up -d --build
 ```
 
 Exposed local services:
@@ -15,6 +15,8 @@ Exposed local services:
 - **Redpanda Console**: `http://localhost:8080`
 - **MLflow Tracking & Registry**: `http://localhost:5000`
 - **Prefect 3 Server UI**: `http://localhost:4200`
+- **Ingestor Prometheus Metrics**: `http://localhost:8001/metrics`
+- **Webhook Receiver & Dashboard**: `http://localhost:8090/dashboard`
 
 Stop and clean volumes:
 
@@ -25,16 +27,18 @@ docker compose down -v
 ## Developer Setup
 
 ```bash
-pip install -r requirements.txt
-pip install -e .
-pytest
+uv sync --locked
+uv run pytest -v
+uv run ruff check . && uv run ruff format --check . && uv run ty check
 ```
 
-Run the stub HTTP services locally for integration work before full implementations land:
+Optional shortcuts via `just` (`just sync`, `just check`, `just test`, `just up`, `just watch`, `just down`).
+
+Run services locally via project scripts:
 
 ```bash
-uvicorn labsense.mlops.serving:app --port 8000 --reload
-uvicorn labsense.ingestion.webhook:app --port 8090 --reload
+uv run uvicorn labsense.mlops.serving:app --port 8000 --reload
+uv run labsense-webhook
 ```
 
 ## Dataset Workflow
@@ -60,9 +64,11 @@ The raw dataset file (`data_shared.txt`, ~129 MB) is intentionally excluded from
 
 ```text
 labsense/
-├── docker-compose.yml            # Base runtime (Redpanda, Console, MLflow, Prefect 3)
-├── pyproject.toml                # Package metadata and pytest config
-├── requirements.txt              # Shared Python dependencies
+├── Dockerfile                    # Multi-stage uv runtime image (Python 3.12)
+├── docker-compose.yml            # One-command stack (infra + webhook, ingestor, streamer)
+├── pyproject.toml                # Package metadata, scripts, uv/ruff/ty/pytest config
+├── uv.lock                       # Locked cross-platform dependencies
+├── justfile                      # Optional cross-platform dev task shortcuts
 ├── scenarios/active.yaml         # Hot-reloadable chaos injection config
 ├── feature_repo/                 # Feast local store configuration and definitions
 ├── data/
