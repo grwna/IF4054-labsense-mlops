@@ -1329,8 +1329,11 @@ def test_webhook_metrics_summary_unreachable_nonfinite_and_histogram_edges(tmp_p
     assert _HistogramAccumulator("x").quantile_ms(0.95) is None
 
 
-def test_webhook_concurrency_lifecycle_validation_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_webhook_dashboard_concurrency_lifecycle_validation_and_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert isinstance(webhook_mod.app, FastAPI)
+    assert "/dashboard" in {getattr(route, "path", None) for route in webhook_mod.app.routes}
     assert "/metrics-summary" in webhook_mod.app.openapi()["paths"]
 
     gc.collect()
@@ -1346,6 +1349,25 @@ def test_webhook_concurrency_lifecycle_validation_and_cli(tmp_path: Path, monkey
     assert open_after == open_before
 
     cfg = WebhookConfig(runs_dir=tmp_path)
+    with TestClient(create_webhook_app(cfg)) as client:
+        resp = client.get("/dashboard")
+        assert resp.status_code == 200 and "text/html" in resp.headers["content-type"]
+        assert "/metrics-summary" in resp.text and "LabSense Operational Metrics" in resp.text
+        assert "innerHTML" not in resp.text and "setInterval" not in resp.text
+        assert "AbortController" in resp.text and "updateStatusText" in resp.text and "fmtNum" in resp.text
+        assert 'data-fetch-timeout-ms="5000"' in resp.text
+        assert "document.body.dataset.fetchTimeoutMs" in resp.text
+        assert "Ingestor unreachable." in resp.text and "Predictor unreachable." in resp.text
+        assert "No fault alerts recorded (predictor unreachable)." in resp.text
+        assert "pill-webhook" in resp.text and "lifetime avg / tail" in resp.text
+
+    with TestClient(
+        create_webhook_app(WebhookConfig(runs_dir=tmp_path, scrape_timeout_seconds=8.0))
+    ) as high_timeout_client:
+        high_timeout_html = high_timeout_client.get("/dashboard").text
+        assert 'data-fetch-timeout-ms="10000"' in high_timeout_html
+        assert webhook_mod.DASHBOARD_PATH.is_file()
+        assert 'data-fetch-timeout-ms="5000"' in webhook_mod.DASHBOARD_PATH.read_text(encoding="utf-8")
 
     def slow_scrape(url: str) -> str:
         time.sleep(0.15)

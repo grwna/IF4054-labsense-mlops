@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>LabSense Operational Metrics</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --panel: #131d31;
+      --line: #23314d;
+      --text: #e6edf7;
+      --muted: #8fa3bf;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font: 14px/1.45 system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header, .bar {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    header {
+      justify-content: space-between;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 { margin: 0; font-size: 20px; }
+    h2 {
+      margin: 0 0 10px;
+      font-size: 13px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: .6px;
+    }
+    .pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--line);
+      background: var(--panel);
+    }
+    .up { color: var(--ok); border-color: rgba(34, 197, 94, .45); }
+    .down { color: var(--bad); border-color: rgba(239, 68, 68, .5); }
+    button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    button:hover { border-color: var(--accent); }
+    .banner {
+      display: none;
+      margin: 0 0 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: rgba(239, 68, 68, .15);
+      border: 1px solid rgba(239, 68, 68, .5);
+      color: #fecaca;
+    }
+    .grid {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      margin-bottom: 16px;
+    }
+    .split {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      margin-bottom: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .kpi { font-size: 26px; font-weight: 700; margin: 2px 0 4px; }
+    .sub { font-size: 12px; color: var(--muted); }
+    .warn-text { color: var(--warn); }
+    .bad-text { color: var(--bad); }
+    .bar-row {
+      display: grid;
+      grid-template-columns: 110px 1fr 72px;
+      gap: 8px;
+      align-items: center;
+      margin: 6px 0;
+      font-size: 13px;
+    }
+    .track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bg);
+      overflow: hidden;
+      border: 1px solid var(--line);
+    }
+    .fill { height: 100%; background: var(--accent); }
+    .fill.bad { background: var(--bad); }
+    .fill.warn { background: var(--warn); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td {
+      text-align: left;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    .empty { color: var(--muted); font-style: italic; padding: 8px 0; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  </style>
+</head>
+<body data-fetch-timeout-ms="5000">
+  <header>
+    <div>
+      <h1>LabSense Operational Metrics</h1>
+      <div class="sub" id="updated-at">Waiting for first refresh...</div>
+    </div>
+    <div class="bar">
+      <span class="pill" id="pill-webhook">Webhook: ...</span>
+      <span class="pill" id="pill-ingestor">Ingestor: ...</span>
+      <span class="pill" id="pill-predictor">Predictor: ...</span>
+      <button id="btn-refresh" type="button">Refresh</button>
+      <button id="btn-toggle" type="button">Pause</button>
+    </div>
+  </header>
+  <div class="banner" id="error-banner" role="alert"></div>
+  <section class="grid">
+    <div class="card">
+      <h2>Ingest Rate</h2>
+      <div class="kpi" id="kpi-rate">—</div>
+      <div class="sub" id="kpi-valid">Ingestor waiting...</div>
+    </div>
+    <div class="card">
+      <h2>Dead-Letter Queue</h2>
+      <div class="kpi" id="kpi-dlq">—</div>
+      <div class="sub" id="kpi-dlq-rate">DLQ Rate: —</div>
+    </div>
+    <div class="card">
+      <h2>Alerts &amp; Predictions</h2>
+      <div class="kpi" id="kpi-alerts">0 fault</div>
+      <div class="sub" id="kpi-preds">Predictions: — · Pipeline: 0</div>
+    </div>
+    <div class="card">
+      <h2>Latency (lifetime avg / tail)</h2>
+      <div class="kpi" id="kpi-ingest-lat">—</div>
+      <div class="sub" id="kpi-pred-lat">Predictor avg / p99: —</div>
+    </div>
+  </section>
+  <section class="split">
+    <div class="card">
+      <h2>Fault Counts per Sensor</h2>
+      <div id="sensor-bars"></div>
+    </div>
+    <div class="card">
+      <h2>DLQ Reasons &amp; Drift PSI</h2>
+      <div id="dlq-bars"></div>
+      <div id="drift-bars" style="margin-top:12px"></div>
+    </div>
+  </section>
+  <section class="card" style="margin-bottom:16px">
+    <h2>Recent Fault Alerts</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Waktu</th>
+            <th>Mote</th>
+            <th>Lokasi</th>
+            <th>Score</th>
+            <th>Win</th>
+            <th>Fitur Menyimpang</th>
+            <th>Model</th>
+          </tr>
+        </thead>
+        <tbody id="fault-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Recent Pipeline Alerts</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Occurred</th>
+            <th>Flow / Task</th>
+            <th>Error</th>
+            <th>Message</th>
+            <th>Run ID</th>
+          </tr>
+        </thead>
+        <tbody id="pipeline-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+  <script>
+    const FETCH_TIMEOUT_MS = Number(document.body.dataset.fetchTimeoutMs) || 5000;
+    let paused = false, inFlight = false, timerId = null, lastUpdated = "";
+    const byId = id => document.getElementById(id);
+    const fmtNum = (num, digits) => Number.isFinite(num) ? num.toFixed(digits) : "—";
+    const fmtMs = ms => Number.isFinite(ms) ? `${ms.toFixed(1)} ms` : "—";
+    const makeEl = (tag, cls, txt) => {
+      const node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (txt !== undefined) node.textContent = txt;
+      return node;
+    };
+
+    function updateStatusText() {
+      if (lastUpdated) byId("updated-at").textContent = `Updated ${lastUpdated} · ${paused ? "paused" : "auto-refresh 3s"}`;
+    }
+
+    function setPill(id, label, up, err) {
+      const node = byId(id);
+      node.className = `pill ${up ? "up" : "down"}`;
+      node.textContent = `${label}: ${up ? "UP" : "UNREACHABLE"}`;
+      node.title = err || "";
+    }
+
+    function renderBars(containerId, entries, emptyText, toneFn) {
+      const host = byId(containerId);
+      host.replaceChildren();
+      if (!entries.length) return host.append(makeEl("div", "empty", emptyText));
+      const maxVal = Math.max(...entries.map(entry => entry[1]), 1);
+      for (const [label, val, display] of entries) {
+        const row = makeEl("div", "bar-row");
+        const track = makeEl("div", "track");
+        const fill = makeEl("div", `fill ${toneFn ? toneFn(val) : ""}`);
+        fill.style.width = `${Math.min(100, Math.max(4, (val / maxVal) * 100))}%`;
+        track.append(fill);
+        row.append(makeEl("span", "mono", label), track, makeEl("span", "mono", display ?? String(val)));
+        host.append(row);
+      }
+    }
+
+    function renderTable(tbodyId, rows, cols, emptyText) {
+      const body = byId(tbodyId);
+      body.replaceChildren();
+      if (!rows.length) {
+        const tr = makeEl("tr"), td = makeEl("td", "empty", emptyText);
+        td.colSpan = cols.length;
+        tr.append(td);
+        return body.append(tr);
+      }
+      for (const row of rows) {
+        const tr = makeEl("tr");
+        for (const [getter, cls] of cols) tr.append(makeEl("td", cls || "", getter(row)));
+        body.append(tr);
+      }
+    }
+
+    function sensorFaultEntries(alertMap, predMap) {
+      const motes = new Set([...Object.keys(alertMap || {}), ...Object.keys(predMap || {})]);
+      return [...motes].map(mote => {
+        const alertCount = (alertMap || {})[mote] || 0, predCount = (predMap || {})[mote] || 0;
+        const label = alertCount && predCount ? `${alertCount}a/${predCount}p` : alertCount ? `${alertCount} alert` : `${predCount} pred`;
+        return [`mote ${mote}`, Math.max(alertCount, predCount), label, Number(mote)];
+      }).filter(entry => entry[1] > 0).sort((left, right) => right[1] - left[1] || left[3] - right[3]).map(([label, val, text]) => [label, val, text]);
+    }
+
+    function renderKpis(ing, pred, alerts, ingUp, predUp) {
+      byId("kpi-rate").textContent = ingUp && Number.isFinite(ing.ingest_rate_per_sec) ? `${ing.ingest_rate_per_sec.toFixed(1)} msg/s` : "—";
+      byId("kpi-valid").textContent = ingUp ? `Valid: ${ing.valid_total}` : "Ingestor unreachable";
+      byId("kpi-dlq").textContent = ingUp ? String(ing.dlq_total) : "—";
+      byId("kpi-dlq").className = `kpi ${ingUp ? (ing.dlq_rate_pct >= 5 ? "bad-text" : ing.dlq_total > 0 ? "warn-text" : "") : ""}`;
+      byId("kpi-dlq-rate").textContent = ingUp && Number.isFinite(ing.dlq_rate_pct) ? `DLQ Rate: ${ing.dlq_rate_pct.toFixed(2)}%` : "DLQ Rate: —";
+      byId("kpi-alerts").textContent = `${alerts.fault_total} fault`;
+      byId("kpi-preds").textContent = `${predUp ? `Predictions: ${pred.predictions_total}` : "Predictor unreachable"} · Pipeline alerts: ${alerts.pipeline_total}`;
+      byId("kpi-ingest-lat").textContent = ingUp ? `${fmtMs(ing.batch_latency_avg_ms)} / ${fmtMs(ing.batch_latency_p95_ms)}` : "—";
+      byId("kpi-pred-lat").textContent = predUp ? `Predictor avg / p99: ${fmtMs(pred.latency_avg_ms)} / ${fmtMs(pred.latency_p99_ms)}` : "Predictor avg / p99: —";
+      byId("kpi-pred-lat").className = `sub ${predUp && Number.isFinite(pred.latency_p99_ms) && pred.latency_p99_ms >= 50 ? "bad-text" : ""}`;
+    }
+
+    function renderPanels(ing, pred, alerts, ingUp, predUp) {
+      const dlqEntries = Object.entries(ing.dlq_by_reason || {}).filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]);
+      const driftEntries = Object.entries(pred.drift_psi || {}).filter(([, psi]) => Number.isFinite(psi)).sort((a, b) => b[1] - a[1]).map(([feature, psi]) => [`PSI ${feature}`, psi, psi.toFixed(3)]);
+      const sensorEmpty = predUp ? "No sensor faults recorded yet." : "No fault alerts recorded (predictor unreachable).";
+      renderBars("sensor-bars", sensorFaultEntries(alerts.faults_by_mote, pred.faults_by_mote), sensorEmpty, () => "bad");
+      renderBars("dlq-bars", dlqEntries, ingUp ? "No DLQ records." : "Ingestor unreachable.", () => "warn");
+      renderBars("drift-bars", driftEntries, predUp ? "No drift PSI reported yet." : "Predictor unreachable.", psi => psi >= 0.2 ? "bad" : "");
+    }
+
+    function renderTables(alerts) {
+      renderTable("fault-tbody", alerts.recent_faults, [
+        [row => row.waktu, "mono"], [row => `#${row.moteid}`, "mono"],
+        [row => `(${fmtNum(row.lokasi.x, 1)}, ${fmtNum(row.lokasi.y, 1)})`, "mono"],
+        [row => fmtNum(row.fault_score, 3), "mono"], [row => String(row.consecutive_windows), "mono"],
+        [row => row.fitur_menyimpang.map(feat => `${feat.feature}=${fmtNum(feat.value, 2)}`).join(", ") || "—", ""],
+        [row => row.model_version, "mono"],
+      ], "No fault alerts received yet.");
+      renderTable("pipeline-tbody", alerts.recent_pipeline, [
+        [row => row.occurred_at, "mono"], [row => `${row.flow_name} / ${row.task_name}`, "mono"],
+        [row => row.error_type, "bad-text mono"], [row => row.message, ""], [row => row.run_id, "mono"],
+      ], "No pipeline alerts received yet.");
+    }
+
+    function scheduleNext() {
+      clearTimeout(timerId);
+      if (!paused) timerId = setTimeout(refresh, 3000);
+    }
+
+    async function refresh() {
+      if (inFlight) return;
+      inFlight = true;
+      clearTimeout(timerId);
+      const banner = byId("error-banner"), controller = new AbortController();
+      const fetchTimer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const res = await fetch("/metrics-summary", {cache: "no-store", signal: controller.signal});
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const snap = await res.json(), ingUp = snap.ingestor.status === "up", predUp = snap.predictor.status === "up";
+        banner.style.display = "none";
+        setPill("pill-webhook", "Webhook", true, "");
+        setPill("pill-ingestor", "Ingestor", ingUp, snap.ingestor.error);
+        setPill("pill-predictor", "Predictor", predUp, snap.predictor.error);
+        lastUpdated = new Date(snap.generated_at).toLocaleTimeString();
+        updateStatusText();
+        renderKpis(snap.ingestor, snap.predictor, snap.alerts, ingUp, predUp);
+        renderPanels(snap.ingestor, snap.predictor, snap.alerts, ingUp, predUp);
+        renderTables(snap.alerts);
+      } catch (err) {
+        setPill("pill-webhook", "Webhook", false, err.message);
+        banner.textContent = `Dashboard refresh failed: ${err.message}`;
+        banner.style.display = "block";
+      } finally {
+        clearTimeout(fetchTimer);
+        inFlight = false;
+        scheduleNext();
+      }
+    }
+
+    byId("btn-refresh").addEventListener("click", refresh);
+    byId("btn-toggle").addEventListener("click", () => {
+      paused = !paused;
+      byId("btn-toggle").textContent = paused ? "Resume" : "Pause";
+      clearTimeout(timerId);
+      updateStatusText();
+      if (!paused) refresh();
+    });
+    refresh();
+  </script>
+</body>
+</html>

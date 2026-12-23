@@ -15,7 +15,7 @@ from typing import Any, Generic, TypeVar
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 import httpx
 from prometheus_client.parser import text_string_to_metric_families
 from prometheus_client.samples import Sample
@@ -31,12 +31,14 @@ DEFAULT_INGESTOR_METRICS_URL = "http://localhost:8001/metrics"
 DEFAULT_PREDICTOR_METRICS_URL = "http://localhost:8000/metrics"
 DEFAULT_RECENT_ALERT_LIMIT = 50
 DEFAULT_SCRAPE_TIMEOUT_SECONDS = 1.5
+DEFAULT_FETCH_TIMEOUT_MS = 5000
 RATE_WINDOW_SECONDS = 30.0
 MIN_RATE_SAMPLE_SECONDS = 1.0
+DASHBOARD_PATH = Path(__file__).with_name("dashboard.html")
 
 AlertModelT = TypeVar("AlertModelT", bound=BaseModel)
 
-__all__ = ["WebhookConfig", "app", "create_app", "main"]
+__all__ = ["DASHBOARD_PATH", "WebhookConfig", "app", "create_app", "main"]
 
 
 @dataclass(frozen=True)
@@ -463,6 +465,16 @@ def _register_observability_routes(webhook_app: FastAPI, holder: _StateHolder) -
             "predictor": predictor,
             "alerts": _build_alert_summary(state),
         }
+
+    @webhook_app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard() -> str:
+        timeout_ms = max(DEFAULT_FETCH_TIMEOUT_MS, math.ceil(holder.get().config.scrape_timeout_seconds * 1000) + 2000)
+        template = DASHBOARD_PATH.read_text(encoding="utf-8")
+        return template.replace(
+            f'data-fetch-timeout-ms="{DEFAULT_FETCH_TIMEOUT_MS}"',
+            f'data-fetch-timeout-ms="{timeout_ms}"',
+            1,
+        )
 
 
 def create_app(
