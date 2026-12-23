@@ -1,0 +1,8 @@
+enabled: false
+scenario_id: baseline
+fault_type: none
+target_motes: []
+magnitude: 0.0
+start_event_time: null
+duration_minutes: 0
+seed: 42
