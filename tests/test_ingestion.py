@@ -5,12 +5,22 @@ import json
 import logging
 import os
 from pathlib import Path
+from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 import pyarrow.parquet as pq
 from pydantic import ValidationError
 import pytest
 import yaml
-from labsense.contracts import ChaosScenario, DLQEnvelope, SensorReadingContract, TruthLogEntry
+from labsense.contracts import (
+    ChaosScenario,
+    DeviatingFeature,
+    DLQEnvelope,
+    FaultAlertPayload,
+    PipelineAlertPayload,
+    SensorLocation,
+    SensorReadingContract,
+    TruthLogEntry,
+)
 from labsense.ingestion.chaos import MAX_DELAY_MINUTES, ChaosInjector
 from labsense.ingestion.ingestor import (
     RAW_PARQUET_SCHEMA,
@@ -30,6 +40,7 @@ from labsense.ingestion.streamer import (
     parse_line,
     run_streamer,
 )
+from labsense.ingestion.webhook import WebhookConfig, create_app as create_webhook_app
 
 SAMPLE_RAW_JSONL = Path(__file__).resolve().parent.parent / "data" / "samples" / "sample_raw.jsonl"
 
@@ -1000,3 +1011,103 @@ def test_ingestor_age_flush_sigint_zero_loss_and_cli(tmp_path: Path) -> None:
     ing_cfg = _ingestor_config_from_args(args)
     assert ing_cfg.raw_dir == tmp_path / "r" and ing_cfg.dlq_dir == tmp_path / "d"
     assert ing_cfg.max_batch_records == 25 and ing_cfg.metrics_port is None and ing_cfg.max_messages == 10
+
+
+def _fault_alert(alert_id: str, moteid: int = 17, score: float = 0.96, minute: int = 20) -> FaultAlertPayload:
+    return FaultAlertPayload(
+        alert_id=alert_id,
+        moteid=moteid,
+        lokasi=SensorLocation(x=1.5, y=8.0),
+        waktu=datetime(2004, 3, 18, 14, minute, 0, tzinfo=timezone.utc),
+        fitur_menyimpang=[DeviatingFeature(feature="temp_diff_nb", value=6.4, baseline_mean=0.05)],
+        fault_score=score,
+        model_version="v1-prod",
+        consecutive_windows=2,
+    )
+
+
+def _pipeline_alert(alert_id: str, task_name: str = "feature_build") -> PipelineAlertPayload:
+    return PipelineAlertPayload(
+        alert_id=alert_id,
+        flow_name="labsense-loop",
+        task_name=task_name,
+        run_id=f"run-{alert_id}",
+        interval_start=datetime(2004, 3, 18, 14, 0, 0, tzinfo=timezone.utc),
+        interval_end=datetime(2004, 3, 18, 14, 30, 0, tzinfo=timezone.utc),
+        error_type="RuntimeError",
+        message="injected <script>alert(1)</script> failure",
+        occurred_at=datetime(2004, 3, 18, 14, 31, 0, tzinfo=timezone.utc),
+    )
+
+
+def test_webhook_durable_jsonl_persistence_reload_and_corrupt_line_skip(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = WebhookConfig(runs_dir=tmp_path)
+    fault_one = _fault_alert("f-1", moteid=17)
+    pipe_one = _pipeline_alert("p-1")
+    with TestClient(create_webhook_app(cfg)) as first_client:
+        assert first_client.get("/health").json() == {"status": "ok", "fault_alerts": 0, "pipeline_alerts": 0}
+        assert not (tmp_path / "alerts.jsonl").exists()
+        assert first_client.post("/alerts", json=fault_one.model_dump(mode="json")).json() == {
+            "status": "received",
+            "alert_id": "f-1",
+        }
+        assert first_client.post("/pipeline-alerts", json=pipe_one.model_dump(mode="json")).json() == {
+            "status": "received",
+            "alert_id": "p-1",
+        }
+
+        bad_payload = fault_one.model_dump(mode="json")
+        bad_payload["moteid"] = 99
+        assert first_client.post("/alerts", json=bad_payload).status_code == 422
+
+        nan_feature_body = (
+            '{"alert_id":"f-nan","moteid":17,"lokasi":{"x":1.5,"y":8.0},"waktu":"2004-03-18T14:20:00Z",'
+            '"fitur_menyimpang":[{"feature":"temp_diff_nb","value":NaN,"baseline_mean":0.05}],'
+            '"fault_score":0.96,"model_version":"v1-prod","consecutive_windows":2}'
+        )
+        inf_location_body = nan_feature_body.replace('"value":NaN', '"value":6.4').replace('"x":1.5', '"x":Infinity')
+        overflow_value_body = nan_feature_body.replace('"value":NaN', '"value":1e400')
+        str_nan_value_body = nan_feature_body.replace('"value":NaN', '"value":"NaN"')
+        headers = {"content-type": "application/json"}
+        for raw_body in (nan_feature_body, inf_location_body, overflow_value_body, str_nan_value_body):
+            assert first_client.post("/alerts", content=raw_body, headers=headers).status_code == 422
+
+        valid_json = fault_one.model_dump_json()
+        for bad_token, expected_repr in (("NaN", "nan"), ("Infinity", "inf"), ("-Infinity", "-inf"), ("1e400", "inf")):
+            bad_score_body = valid_json.replace('"fault_score":0.96', f'"fault_score":{bad_token}')
+            score_resp = first_client.post("/alerts", content=bad_score_body, headers=headers)
+            assert score_resp.status_code == 422
+            assert score_resp.json()["detail"][0]["input"] == expected_repr
+
+        nan_mote_resp = first_client.post(
+            "/alerts", content=valid_json.replace('"moteid":17', '"moteid":NaN'), headers=headers
+        )
+        assert nan_mote_resp.status_code == 422 and nan_mote_resp.json()["detail"][0]["input"] == "nan"
+
+        nan_pipe_body = pipe_one.model_dump_json().replace('"flow_name":"labsense-loop"', '"flow_name":NaN')
+        nan_pipe_resp = first_client.post("/pipeline-alerts", content=nan_pipe_body, headers=headers)
+        assert nan_pipe_resp.status_code == 422 and nan_pipe_resp.json()["detail"][0]["input"] == "nan"
+
+        assert [row["alert_id"] for row in first_client.get("/alerts").json()] == ["f-1"]
+        assert [row["alert_id"] for row in first_client.get("/pipeline-alerts").json()] == ["p-1"]
+
+    alerts_file = tmp_path / "alerts.jsonl"
+    pipeline_file = tmp_path / "pipeline_alerts.jsonl"
+    assert len(alerts_file.read_text(encoding="utf-8").splitlines()) == 1
+    assert len(pipeline_file.read_text(encoding="utf-8").splitlines()) == 1
+
+    with alerts_file.open("ab") as handle:
+        handle.write(b"\n{corrupt_truncated_json\n\xff\xfe\n")
+        handle.write((nan_feature_body + "\n").encode("utf-8"))
+        handle.write((inf_location_body + "\n").encode("utf-8"))
+        handle.write((overflow_value_body + "\n").encode("utf-8"))
+        handle.write((_fault_alert("f-2", moteid=4, minute=25).model_dump_json() + "\n").encode("utf-8"))
+
+    with caplog.at_level(logging.WARNING), TestClient(create_webhook_app(cfg)) as restarted_client:
+        for line_no in (3, 4, 5, 6, 7):
+            assert any(f"Skipping corrupt JSONL line {line_no}" in rec.message for rec in caplog.records)
+        assert restarted_client.get("/health").json() == {"status": "ok", "fault_alerts": 2, "pipeline_alerts": 1}
+        assert [row["alert_id"] for row in restarted_client.get("/alerts").json()] == ["f-1", "f-2"]
+        assert [row["alert_id"] for row in restarted_client.get("/pipeline-alerts").json()] == ["p-1"]
