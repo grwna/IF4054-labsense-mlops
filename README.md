@@ -1,93 +1,104 @@
-# Labsense
+# LabSense
 
+Automated DataOps–MLOps platform for environmental sensor fault detection on the Intel Berkeley Research Lab dataset (54 Mica2Dot sensors).
 
+## Quick Start
 
-## Getting started
+Start the shared base infrastructure from a clean state:
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://gitlab-edu.itb.ac.id/IF4054-2026-T2-13523035-13523095-13523106/labsense.git
-git branch -M main
-git push -uf origin main
+```bash
+docker compose up -d
 ```
 
-## Integrate with your tools
+Exposed local services:
+- **Redpanda Broker**: `localhost:19092` (Kafka-compatible API)
+- **Redpanda Console**: `http://localhost:8080`
+- **MLflow Tracking & Registry**: `http://localhost:5000`
+- **Prefect 3 Server UI**: `http://localhost:4200`
 
-* [Set up project integrations](https://gitlab-edu.itb.ac.id/IF4054-2026-T2-13523035-13523095-13523106/labsense/-/settings/integrations)
+Stop and clean volumes:
 
-## Collaborate with your team
+```bash
+docker compose down -v
+```
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+## Developer Setup
 
-## Test and Deploy
+```bash
+pip install -r requirements.txt
+pip install -e .
+pytest
+```
 
-Use the built-in continuous integration in GitLab.
+Run the stub HTTP services locally for integration work before full implementations land:
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```bash
+uvicorn labsense.mlops.serving:app --port 8000 --reload
+uvicorn labsense.ingestion.webhook:app --port 8090 --reload
+```
 
-***
+## Dataset Workflow
 
-# Editing this README
+The raw dataset file (`data_shared.txt`, ~129 MB) is intentionally excluded from Git (`data/raw_source/` is gitignored). Sensor coordinates (`data/mote_locs.txt`) and small sample fixtures (`data/samples/`) are included in the repository so every component can be developed and tested immediately.
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+### Running Locally Against the Full Dataset
 
-## Suggestions for a good README
+1. Place the raw `data_shared.txt` file into `data/raw_source/data_shared.txt` (or set `LABSENSE_SOURCE_DATA` to your local path).
+2. Generate the chronological splits into `data/splits/`:
+   - `data/splits/train.parquet` (`2004-02-28` – `2004-03-11`)
+   - `data/splits/canary.parquet` (`2004-03-12` – `2004-03-15`)
+   - `data/splits/stream.txt.gz` (`2004-03-16` – `2004-03-23`, pre-sorted raw lines preserving corrupt rows)
+3. Once generated, `data/splits/` is tracked in Git (~20–25 MB compressed total) so cloning the repository and running `docker compose up -d` works out of the box without manual dataset copying.
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+### Sample Fixtures (Available Immediately)
 
-## Name
-Choose a self-explaining name for your project.
+- `data/mote_locs.txt`: Coordinates `(x, y)` for sensors `1–54`.
+- `data/samples/sample_raw.jsonl`: 50 valid readings plus 3 malformed records from `data_shared.txt` for ingestion and quality-gate testing.
+- `data/samples/sample_features.csv`: 20 five-minute feature windows matching `FeatureWindowRow` for offline model development.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+## Repository Layout
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+```text
+labsense/
+├── docker-compose.yml            # Base runtime (Redpanda, Console, MLflow, Prefect 3)
+├── pyproject.toml                # Package metadata and pytest config
+├── requirements.txt              # Shared Python dependencies
+├── scenarios/active.yaml         # Hot-reloadable chaos injection config
+├── feature_repo/                 # Feast local store configuration and definitions
+├── data/
+│   ├── mote_locs.txt             # Sensor spatial coordinates
+│   ├── samples/                  # Ready-to-use raw and feature fixtures
+│   └── splits/                   # Chronological compressed splits (committed once built)
+├── docs/adr/                     # Architecture Decision Records (1 per component)
+├── src/labsense/
+│   ├── contracts/                # Frozen shared data and API schemas
+│   │   ├── data_contract.py      # SensorReadingContract, build_event_id(), DLQEnvelope
+│   │   ├── feature_schema.py     # FeatureWindowRow, feature lists, neighbor constants
+│   │   ├── serving_contract.py   # Predict API and fault/pipeline alert payloads
+│   │   └── scenario_schema.py    # ChaosScenario and TruthLogEntry
+│   ├── ingestion/                # Streamer, ingestor, DLQ routing, webhook receiver
+│   ├── dataops/                  # Splitter, quality gate, features, Feast & Prefect adapters, drift
+│   └── mlops/                    # Trainer, MLflow registry, serving API, alerting, retrain loop
+└── tests/
+    └── test_contracts.py         # Contract and stub endpoint smoke tests
+```
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+## Module Ownership & Integration Boundaries
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+| Subsystem | Package / Directory | Shared Contracts Used | Target Chaos Cases |
+| :--- | :--- | :--- | :--- |
+| **Ingestion & Runtime** | `src/labsense/ingestion/`, `docker-compose.yml`, `scenarios/` | `data_contract`, `serving_contract`, `scenario_schema` | `C07` (injection), `C09` (injection) |
+| **DataOps & Features** | `src/labsense/dataops/`, `feature_repo/` | `data_contract`, `feature_schema`, `serving_contract` | `C08`, `C11` |
+| **MLOps & Serving** | `src/labsense/mlops/` | `feature_schema`, `serving_contract`, `scenario_schema` | `C03`, `C05` |
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+### Contribution Rules
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+- Treat `src/labsense/contracts/` as **frozen**; propose schema changes via a dedicated merge request agreed upon across subsystems.
+- Keep Feast (`dataops/feature_store.py`) and Prefect (`dataops/orchestrator.py`) behind their respective `Protocol` adapter interfaces so orchestration and feature backends remain swappable.
+- Run `pytest` and `docker compose config --quiet` before opening a merge request.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+## Deliverables
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+- **Architecture Decision Records**: [docs/adr/](docs/adr/README.md)
+- **Report**: *(link pending)*
+- **Demo Video**: *(link pending)*
