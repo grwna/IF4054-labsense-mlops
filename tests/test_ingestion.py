@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import gzip
 import json
 import logging
 import os
@@ -6,8 +7,33 @@ from pathlib import Path
 from pydantic import ValidationError
 import pytest
 import yaml
-from labsense.contracts import SensorReadingContract, TruthLogEntry
-from labsense.ingestion.chaos import MALFORMED_KEY, MAX_DELAY_MINUTES, ChaosInjector
+from labsense.contracts import ChaosScenario, SensorReadingContract, TruthLogEntry
+from labsense.ingestion.chaos import MAX_DELAY_MINUTES, ChaosInjector
+from labsense.ingestion.streamer import (
+    MALFORMED_KEY,
+    StreamerConfig,
+    _build_arg_parser,
+    _config_from_args,
+    load_lines,
+    load_scenario,
+    parse_line,
+    run_streamer,
+)
+
+SAMPLE_RAW_JSONL = Path(__file__).resolve().parent.parent / "data" / "samples" / "sample_raw.jsonl"
+
+
+class InMemoryProducer:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, str, str]] = []
+        self.flush_calls = 0
+
+    def publish(self, topic: str, key: str, payload: str) -> None:
+        self.messages.append((topic, key, payload))
+
+    def flush(self, timeout_seconds: float = 10.0) -> None:
+        _ = timeout_seconds
+        self.flush_calls += 1
 
 
 def _write_yaml(path: Path, payload: dict[str, object], bump_sec: int = 0) -> None:
@@ -29,6 +55,166 @@ def _reading(minutes: int, moteid: int = 1, temperature: float = 20.0) -> Sensor
         light=50.0,
         voltage=2.68,
     )
+
+
+def test_load_lines_sorts_txt_supports_gz_and_preserves_malformed(tmp_path: Path) -> None:
+    raw_txt = tmp_path / "unsorted.txt"
+    raw_txt.write_text(
+        "\n".join(
+            [
+                "2004-03-17 08:05:00.0 10 2 21.0 40.0 50.0 2.68",
+                "2004-03-17 08:02:00.0 5 5    2.69",
+                "2004-03-17 08:01:00.0 2 1 20.0 39.0 45.0 2.69",
+                "2004-03-17 08:03:00.0 6 55 22.0 41.0 55.0 2.70",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ordered = load_lines(raw_txt)
+    assert [line.split()[1] for line in ordered] == ["08:01:00.0", "08:02:00.0", "08:03:00.0", "08:05:00.0"]
+
+    now = datetime(2026, 12, 23, 10, 0, 0, tzinfo=timezone.utc)
+    valid, ts0, _ = parse_line(ordered[0], False, now)
+    assert valid is not None and valid.moteid == 1 and ts0 is not None
+    bad_cols, ts1, raw1 = parse_line(ordered[1], False, now)
+    assert bad_cols is None and ts1 is not None and json.loads(raw1)["raw_line"] == ordered[1]
+    bad_mote, ts2, raw2 = parse_line(ordered[2], False, now)
+    assert bad_mote is None and ts2 is not None and json.loads(raw2)["raw_line"] == ordered[2]
+
+    gz_path = tmp_path / "stream.txt.gz"
+    with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+        fh.write("2004-03-17 08:00:00.0 1 1 20.0 40.0 45.0 2.68\n")
+    assert len(load_lines(gz_path)) == 1
+
+    empty = tmp_path / "empty.txt"
+    empty.write_text("\n  \n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no records"):
+        load_lines(empty)
+
+
+def test_reproducible_seed_session_metadata_and_baseline_jsonl(tmp_path: Path) -> None:
+    scenario = tmp_path / "active.yaml"
+    _write_yaml(scenario, {"enabled": False})
+    prod_a, prod_b = InMemoryProducer(), InMemoryProducer()
+    sleeps: list[float] = []
+    sess_a, sess_b = tmp_path / "a.json", tmp_path / "b.json"
+
+    run_streamer(
+        StreamerConfig(
+            dataset_path=SAMPLE_RAW_JSONL,
+            scenario_path=scenario,
+            truth_log_path=tmp_path / "t_a.jsonl",
+            session_path=sess_a,
+            seed=42,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=prod_a,
+        sleep_fn=sleeps.append,
+    )
+    run_streamer(
+        StreamerConfig(
+            dataset_path=SAMPLE_RAW_JSONL,
+            scenario_path=scenario,
+            truth_log_path=tmp_path / "t_b.jsonl",
+            session_path=sess_b,
+            seed=42,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=prod_b,
+        sleep_fn=lambda _: None,
+    )
+
+    meta_a = json.loads(sess_a.read_text(encoding="utf-8"))
+    assert meta_a == json.loads(sess_b.read_text(encoding="utf-8"))
+    assert meta_a["seed"] == 42 and meta_a["speed_factor"] == 60.0 and meta_a["start_event_time"]
+    assert len(prod_a.messages) == len(prod_b.messages) == 53 - meta_a["start_index"]
+    assert prod_a.flush_calls == 1
+    assert all(topic == "sensor-raw" for topic, _, _ in prod_a.messages)
+    assert sleeps and all(0.0 < s <= 5.0 for s in sleeps)
+
+    malformed = [v for _, k, v in prod_a.messages if k == MALFORMED_KEY]
+    valid = [(k, v) for _, k, v in prod_a.messages if k != MALFORMED_KEY]
+    assert len(malformed) == 3
+    for raw in malformed:
+        with pytest.raises(ValidationError):
+            SensorReadingContract.model_validate_json(raw)
+    for k, raw in valid:
+        parsed = SensorReadingContract.model_validate_json(raw)
+        assert k == str(parsed.moteid) and parsed.send_time > parsed.event_time and parsed.event_id
+
+
+def test_sorted_streaming_fast_path_max_events_and_unsorted_fallback(tmp_path: Path) -> None:
+    scenario = tmp_path / "active.yaml"
+    _write_yaml(scenario, {"enabled": False})
+
+    sorted_gz = tmp_path / "sorted.txt.gz"
+    with gzip.open(sorted_gz, "wt", encoding="utf-8") as fh:
+        fh.write("2004-03-17 08:00:00.0 1 1 20.0 40.0 45.0 2.68\n\n")
+        fh.write("2004-03-17 08:01:00.0 2 1 20.5 40.0 45.0 2.68\n")
+        fh.write("2004-03-17 08:02:00.0 3 1 21.0 40.0 45.0 2.68\n")
+
+    prod_zero = InMemoryProducer()
+    sess_zero = tmp_path / "sess_zero.json"
+    run_streamer(
+        StreamerConfig(
+            dataset_path=sorted_gz,
+            scenario_path=scenario,
+            truth_log_path=tmp_path / "t0.jsonl",
+            session_path=sess_zero,
+            seed=1,
+            max_events=0,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=prod_zero,
+        sleep_fn=lambda _: None,
+    )
+    assert prod_zero.messages == []
+    assert json.loads(sess_zero.read_text(encoding="utf-8"))["start_event_time"] is not None
+
+    prod_one = InMemoryProducer()
+    run_streamer(
+        StreamerConfig(
+            dataset_path=sorted_gz,
+            scenario_path=scenario,
+            truth_log_path=tmp_path / "t1.jsonl",
+            session_path=tmp_path / "sess_one.json",
+            seed=1,
+            max_events=1,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=prod_one,
+        sleep_fn=lambda _: None,
+    )
+    assert len(prod_one.messages) == 1
+
+    unsorted = tmp_path / "unsorted.txt"
+    unsorted.write_text(
+        "\n".join(
+            [
+                "2004-03-17 08:05:00.0 5 1 21.0 40.0 45.0 2.68",
+                "2004-03-17 08:01:00.0 1 1 20.0 40.0 45.0 2.68",
+                "2004-03-17 08:03:00.0 3 1 20.5 40.0 45.0 2.68",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    prod_unsorted = InMemoryProducer()
+    run_streamer(
+        StreamerConfig(
+            dataset_path=unsorted,
+            scenario_path=scenario,
+            truth_log_path=tmp_path / "tu.jsonl",
+            session_path=tmp_path / "sess_u.json",
+            seed=1,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=prod_unsorted,
+        sleep_fn=lambda _: None,
+    )
+    times = [SensorReadingContract.model_validate_json(v).event_time for _, _, v in prod_unsorted.messages]
+    assert times == sorted(times) and len(times) >= 2
 
 
 def test_chaos_c07_corrupt_preserves_event_id_and_truth_log_match(tmp_path: Path) -> None:
@@ -267,3 +453,143 @@ def test_chaos_c01_to_c08_warnings_and_explicit_window(tmp_path: Path, caplog: p
     )
     assert [json.loads(p)["temperature"] for _, p in mw] == [20.0, 26.0, 26.0, 20.0]
     assert len(tw) == 2
+
+
+def test_hot_reload_c10_zero_lag_and_invalid_yaml_recovery(tmp_path: Path) -> None:
+    dataset = tmp_path / "stream.txt"
+    base = datetime(2004, 3, 17, 8, 0, 0, tzinfo=timezone.utc)
+    dataset.write_text(
+        "\n".join(
+            f"{(base + timedelta(minutes=i)).strftime('%Y-%m-%d %H:%M:%S')}.0 {i} 1 20.0 40.0 50.0 2.68"
+            for i in range(12)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    scenario = tmp_path / "active.yaml"
+    _write_yaml(scenario, {"enabled": False})
+    truth_log = tmp_path / "truth.jsonl"
+    sleeps: list[float] = []
+
+    class TriggerProducer(InMemoryProducer):
+        def publish(self, topic: str, key: str, payload: str) -> None:
+            super().publish(topic, key, payload)
+            if len(self.messages) == 2:
+                _write_yaml(
+                    scenario,
+                    {
+                        "enabled": True,
+                        "scenario_id": "C10_burst",
+                        "fault_type": "volume_spike",
+                        "target_motes": [17],
+                        "magnitude": 10.0,
+                        "duration_minutes": 3,
+                        "seed": 110,
+                    },
+                    bump_sec=5,
+                )
+
+    producer = TriggerProducer()
+    run_streamer(
+        StreamerConfig(
+            dataset_path=dataset,
+            scenario_path=scenario,
+            truth_log_path=truth_log,
+            session_path=tmp_path / "session.json",
+            speed_factor=60.0,
+            seed=1,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=producer,
+        sleep_fn=sleeps.append,
+    )
+
+    entries = [
+        TruthLogEntry.model_validate_json(line)
+        for line in truth_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(entries) == 4 and all(e.action == "volume_spike" for e in entries)
+    assert sleeps[0] == pytest.approx(1.0)
+    assert sleeps[1:5] == pytest.approx([0.1, 0.1, 0.1, 0.1])
+    assert sleeps[5] == pytest.approx(1.0)
+
+    chaos = ChaosInjector(scenario, poll_interval_seconds=0.0)
+    now = datetime(2026, 12, 23, 10, 0, 0, tzinfo=timezone.utc)
+    chaos.reload(now)
+    assert chaos.scenario.scenario_id == "C10_burst"
+    scenario.write_text("enabled: [broken", encoding="utf-8")
+    st = scenario.stat()
+    os.utime(scenario, (st.st_atime + 10, st.st_mtime + 10))
+    chaos.reload(now)
+    assert chaos.scenario.scenario_id == "C10_burst"
+    scenario.unlink()
+    chaos.reload(now)
+    assert chaos.scenario.enabled is False
+    assert isinstance(load_scenario(tmp_path / "missing.yaml"), ChaosScenario)
+
+
+def test_deadline_pacing_compensates_overshoot_and_clamps_stall(tmp_path: Path) -> None:
+    dataset = tmp_path / "paced.txt"
+    base = datetime(2004, 3, 17, 8, 0, 0, tzinfo=timezone.utc)
+    dataset.write_text(
+        "\n".join(
+            f"{(base + timedelta(seconds=60 * i)).strftime('%Y-%m-%d %H:%M:%S')}.0 {i} 1 20.0 40.0 50.0 2.68"
+            for i in range(6)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    scenario = tmp_path / "active.yaml"
+    _write_yaml(scenario, {"enabled": False})
+
+    clock = [100.0]
+    sleeps: list[float] = []
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) == 1:
+            clock[0] += seconds + 0.25
+        elif len(sleeps) == 2:
+            clock[0] += seconds + 8.0
+        else:
+            clock[0] += seconds
+
+    run_streamer(
+        StreamerConfig(
+            dataset_path=dataset,
+            scenario_path=scenario,
+            truth_log_path=tmp_path / "t_pace.jsonl",
+            session_path=tmp_path / "s_pace.json",
+            speed_factor=60.0,
+            seed=2,
+            max_sleep_seconds=5.0,
+            poll_interval_seconds=0.0,
+        ),
+        publisher=InMemoryProducer(),
+        sleep_fn=fake_sleep,
+        clock_fn=lambda: clock[0],
+    )
+    assert sleeps[0] == pytest.approx(1.0)
+    assert sleeps[1] == pytest.approx(0.75)
+    assert sleeps[2] == pytest.approx(1.0)
+
+
+def test_streamer_config_validation_and_cli_mapping(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="speed_factor"):
+        run_streamer(StreamerConfig(dataset_path=SAMPLE_RAW_JSONL, speed_factor=0.0), publisher=InMemoryProducer())
+    with pytest.raises(ValueError, match="max_events"):
+        run_streamer(StreamerConfig(dataset_path=SAMPLE_RAW_JSONL, max_events=-1), publisher=InMemoryProducer())
+    with pytest.raises(ValueError, match="max_sleep_seconds"):
+        run_streamer(
+            StreamerConfig(dataset_path=SAMPLE_RAW_JSONL, max_sleep_seconds=-0.5), publisher=InMemoryProducer()
+        )
+
+    args = _build_arg_parser().parse_args(
+        ["--dataset", str(tmp_path / "in.txt"), "--speed-factor", "120", "--seed", "7", "--max-events", "10"]
+    )
+    cfg = _config_from_args(args)
+    assert cfg.dataset_path == tmp_path / "in.txt"
+    assert cfg.speed_factor == 120.0
+    assert cfg.seed == 7
+    assert cfg.max_events == 10
