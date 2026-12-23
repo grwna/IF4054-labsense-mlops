@@ -1,3 +1,8 @@
+x-labsense-app: &labsense-app
+  image: labsense-runtime:local
+  init: true
+  stop_grace_period: 15s
+
 services:
   redpanda:
     image: docker.redpanda.com/redpandadata/redpanda:v26.3.1
@@ -84,6 +89,104 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  webhook:
+    <<: *labsense-app
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: labsense-webhook
+    command: ["labsense-webhook"]
+    restart: unless-stopped
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./src
+          target: /app/src
+        - action: rebuild
+          path: ./uv.lock
+        - action: rebuild
+          path: ./pyproject.toml
+    environment:
+      WEBHOOK_HOST: 0.0.0.0
+      WEBHOOK_PORT: "8090"
+      WEBHOOK_RUNS_DIR: /app/runs
+      INGESTOR_METRICS_URL: http://ingestor:8001/metrics
+      PREDICTOR_METRICS_URL: ${PREDICTOR_METRICS_URL:-http://predictor:8000/metrics}
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./runs:/app/runs
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  ingestor:
+    <<: *labsense-app
+    pull_policy: never
+    container_name: labsense-ingestor
+    command: ["labsense-ingestor"]
+    restart: unless-stopped
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./src
+          target: /app/src
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      INGESTOR_SOURCE_TOPIC: ${INGESTOR_SOURCE_TOPIC:-sensor-raw}
+      INGESTOR_DLQ_TOPIC: ${INGESTOR_DLQ_TOPIC:-sensor-dlq}
+      INGESTOR_GROUP_ID: ${INGESTOR_GROUP_ID:-labsense-ingestor}
+      INGESTOR_RAW_DIR: /app/data/raw
+      INGESTOR_DLQ_DIR: /app/data/dlq
+      INGESTOR_METRICS_PORT: "8001"
+    ports:
+      - "8001:8001"
+    volumes:
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8001/metrics', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  streamer:
+    <<: *labsense-app
+    pull_policy: never
+    container_name: labsense-streamer
+    command: ["labsense-streamer"]
+    restart: on-failure
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./src
+          target: /app/src
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      ingestor:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      STREAMER_TOPIC: ${STREAMER_TOPIC:-sensor-raw}
+      STREAMER_DATASET: ${STREAMER_DATASET:-data/samples/sample_raw.jsonl}
+      STREAMER_SCENARIO: /app/scenarios/active.yaml
+      STREAMER_TRUTH_LOG: /app/runs/truth_log.jsonl
+      STREAMER_SESSION_PATH: /app/runs/streamer_session.json
+      STREAMER_SPEED_FACTOR: ${STREAMER_SPEED_FACTOR:-60.0}
+      STREAMER_SEED: ${STREAMER_SEED:-}
+      STREAMER_MAX_EVENTS: ${STREAMER_MAX_EVENTS:-}
+    volumes:
+      - ./data:/app/data:ro
+      - ./scenarios:/app/scenarios:ro
+      - ./runs:/app/runs
 
 volumes:
   redpanda_data:
