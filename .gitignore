@@ -1,6 +1,9 @@
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
+.ruff_cache/
+.ty_cache/
 .venv/
 venv/
 .env
@@ -13,6 +16,7 @@ mlartifacts/
 runs/
 data/raw_source/
 data/raw/
+data/dlq/
 data/curated/
 data/quarantine/
 data/features/
