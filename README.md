@@ -16,7 +16,9 @@ Exposed local services:
 - **MLflow Tracking & Registry**: `http://localhost:5000`
 - **Prefect 3 Server UI**: `http://localhost:4200`
 - **Ingestor Prometheus Metrics**: `http://localhost:8001/metrics`
-- **Webhook Receiver & Dashboard**: `http://localhost:8090/dashboard`
+- **Webhook Alert Receiver & Metrics**: `http://localhost:8090/health` (`/alerts`, `/pipeline-alerts`, `/metrics`)
+- **Prometheus UI**: `http://localhost:9090`
+- **Grafana Operational Dashboard**: `http://localhost:3000`
 
 Stop and clean volumes:
 
@@ -70,6 +72,7 @@ labsense/
 ├── uv.lock                       # Locked cross-platform dependencies
 ├── justfile                      # Optional cross-platform dev task shortcuts
 ├── scenarios/active.yaml         # Hot-reloadable chaos injection config
+├── monitoring/                   # Prometheus scrape config & provisioned Grafana dashboard
 ├── feature_repo/                 # Feast local store configuration and definitions
 ├── data/
 │   ├── mote_locs.txt             # Sensor spatial coordinates

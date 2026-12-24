@@ -1,0 +1,528 @@
+{
+  "id": null,
+  "uid": "labsense-overview",
+  "title": "LabSense Operational Metrics",
+  "tags": ["labsense", "dataops", "mlops"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "editable": true,
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Service Status",
+      "gridPos": { "x": 0, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "up{job=~\"ingestor|predictor|webhook\"}",
+          "legendFormat": "{{job}}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "orientation": "horizontal",
+        "textMode": "value_and_name",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "1": { "text": "UP", "color": "green" }, "0": { "text": "DOWN", "color": "red" } } }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Ingest Rate (1m)",
+      "gridPos": { "x": 4, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(labsense_ingest_valid_total[1m]))",
+          "instant": true
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "decimals": 1,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "text", "value": null }]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Valid Ingested",
+      "gridPos": { "x": 8, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(labsense_ingest_valid_total)",
+          "instant": true
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [{ "color": "text", "value": null }]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "DLQ Rate",
+      "gridPos": { "x": 12, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "100 * (sum(labsense_ingest_dlq_total) or vector(0)) / clamp_min((sum(labsense_ingest_valid_total) or vector(0)) + (sum(labsense_ingest_dlq_total) or vector(0)), 1)",
+          "instant": true
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 2,
+          "noValue": "0%",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 0.01 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Fault Alerts",
+      "gridPos": { "x": 16, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "labsense_webhook_fault_alerts_total",
+          "instant": true
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Pipeline Alerts",
+      "gridPos": { "x": 20, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "labsense_webhook_pipeline_alerts_total",
+          "instant": true
+        }
+      ],
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Throughput: Valid vs DLQ Rate (C07 / C10)",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(labsense_ingest_valid_total[1m]))",
+          "legendFormat": "Valid msg/s"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(labsense_ingest_dlq_total[1m]))",
+          "legendFormat": "DLQ msg/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": { "drawStyle": "line", "lineWidth": 2, "fillOpacity": 10, "spanNulls": false }
+        },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "DLQ msg/s" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }] }
+        ]
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Tail Latency: Ingestor p95 & Predictor p99 (1m Window)",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1000 * histogram_quantile(0.95, sum by (le) (rate(labsense_ingest_batch_latency_seconds_bucket[1m])))",
+          "legendFormat": "Ingestor batch p95"
+        },
+        {
+          "refId": "B",
+          "expr": "1000 * histogram_quantile(0.99, sum by (le) (rate(labsense_prediction_latency_seconds_bucket[1m])))",
+          "legendFormat": "Predictor p99"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": false,
+            "thresholdsStyle": { "mode": "dashed" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 50 },
+              { "color": "red", "value": 100 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "DLQ Records by Reason (C07)",
+      "gridPos": { "x": 0, "y": 12, "w": 8, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sort_desc(sum by (reason) (labsense_ingest_dlq_total) > 0)",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true },
+            "renameByName": { "reason": "Reason", "Value": "Records" }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "noValue": "No DLQ records" },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "Records" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "decimals", "value": 0 },
+              { "id": "min", "value": 0 },
+              { "id": "custom.cellOptions", "value": { "type": "gauge", "mode": "basic" } },
+              { "id": "thresholds", "value": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }] } }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Feature Drift PSI (C05 · Retrain >= 0.20)",
+      "gridPos": { "x": 8, "y": 12, "w": 8, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "labsense_drift_psi",
+          "legendFormat": "{{feature}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 3,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 8,
+            "spanNulls": false,
+            "thresholdsStyle": { "mode": "dashed" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 0.2 }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "table",
+      "title": "Faults by Sensor (C01–C06)",
+      "gridPos": { "x": 16, "y": 12, "w": 8, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sort_desc(sum by (moteid) (labsense_webhook_fault_alerts_by_mote_total) > 0)",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "refId": "B",
+          "expr": "sort_desc(sum by (moteid) (labsense_faults_detected_total) > 0)",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": { "byField": "moteid", "mode": "outer" }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": { "Time": true, "Time 1": true, "Time 2": true },
+            "renameByName": { "moteid": "Mote", "Value #A": "Webhook Alerts", "Value #B": "Predictor Faults" }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "noValue": "0" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Mote" }, "properties": [{ "id": "custom.width", "value": 80 }] },
+          {
+            "matcher": { "id": "byName", "options": "Webhook Alerts" },
+            "properties": [
+              { "id": "decimals", "value": 0 },
+              { "id": "min", "value": 0 },
+              { "id": "custom.cellOptions", "value": { "type": "gauge", "mode": "basic" } },
+              { "id": "thresholds", "value": { "mode": "absolute", "steps": [{ "color": "red", "value": null }] } }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "Predictor Faults" },
+            "properties": [{ "id": "decimals", "value": 0 }]
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "table",
+      "title": "Recent Fault Alerts (Webhook)",
+      "gridPos": { "x": 0, "y": 19, "w": 24, "h": 6 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "labsense_webhook_recent_fault_alert",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "alert_id": true
+            },
+            "indexByName": {
+              "waktu": 0,
+              "moteid": 1,
+              "lokasi": 2,
+              "Value": 3,
+              "consecutive_windows": 4,
+              "fitur_menyimpang": 5,
+              "model_version": 6
+            },
+            "renameByName": {
+              "waktu": "Time (UTC)",
+              "moteid": "Mote",
+              "lokasi": "Coordinates",
+              "Value": "Fault Score",
+              "consecutive_windows": "Windows",
+              "fitur_menyimpang": "Deviating Features",
+              "model_version": "Model"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "noValue": "No fault alerts received" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Time (UTC)" }, "properties": [{ "id": "custom.width", "value": 210 }] },
+          { "matcher": { "id": "byName", "options": "Mote" }, "properties": [{ "id": "custom.width", "value": 75 }] },
+          { "matcher": { "id": "byName", "options": "Coordinates" }, "properties": [{ "id": "custom.width", "value": 115 }] },
+          { "matcher": { "id": "byName", "options": "Fault Score" }, "properties": [{ "id": "decimals", "value": 3 }, { "id": "custom.width", "value": 105 }] },
+          { "matcher": { "id": "byName", "options": "Windows" }, "properties": [{ "id": "custom.width", "value": 90 }] },
+          { "matcher": { "id": "byName", "options": "Model" }, "properties": [{ "id": "custom.width", "value": 130 }] }
+        ]
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Recent Pipeline Alerts (Webhook · C11)",
+      "gridPos": { "x": 0, "y": 25, "w": 24, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "labsense_webhook_recent_pipeline_alert",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "alert_id": true,
+              "Value": true
+            },
+            "indexByName": {
+              "occurred_at": 0,
+              "flow_name": 1,
+              "task_name": 2,
+              "error_type": 3,
+              "message": 4,
+              "run_id": 5
+            },
+            "renameByName": {
+              "occurred_at": "Occurred (UTC)",
+              "flow_name": "Flow",
+              "task_name": "Task",
+              "error_type": "Error",
+              "message": "Message",
+              "run_id": "Run ID"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "noValue": "No pipeline alerts received" },
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "Occurred (UTC)" }, "properties": [{ "id": "custom.width", "value": 210 }] },
+          { "matcher": { "id": "byName", "options": "Flow" }, "properties": [{ "id": "custom.width", "value": 150 }] },
+          { "matcher": { "id": "byName", "options": "Task" }, "properties": [{ "id": "custom.width", "value": 160 }] },
+          { "matcher": { "id": "byName", "options": "Error" }, "properties": [{ "id": "custom.width", "value": 200 }] },
+          { "matcher": { "id": "byName", "options": "Run ID" }, "properties": [{ "id": "custom.width", "value": 150 }] }
+        ]
+      }
+    }
+  ]
+}

@@ -111,8 +111,6 @@ services:
       WEBHOOK_HOST: 0.0.0.0
       WEBHOOK_PORT: "8090"
       WEBHOOK_RUNS_DIR: /app/runs
-      INGESTOR_METRICS_URL: http://ingestor:8001/metrics
-      PREDICTOR_METRICS_URL: ${PREDICTOR_METRICS_URL:-http://predictor:8000/metrics}
     ports:
       - "8090:8090"
     volumes:
@@ -123,6 +121,51 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
+
+  prometheus:
+    image: prom/prometheus:v3.3.0
+    container_name: labsense-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  grafana:
+    image: grafana/grafana-oss:11.6.0
+    container_name: labsense-grafana
+    restart: unless-stopped
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/labsense-overview.json
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_USERS_DEFAULT_THEME: light
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   ingestor:
     <<: *labsense-app
@@ -192,3 +235,5 @@ volumes:
   redpanda_data:
   mlflow_data:
   prefect_data:
+  prometheus_data:
+  grafana_data:
