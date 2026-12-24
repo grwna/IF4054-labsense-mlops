@@ -3,358 +3,1232 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='2' fill='%2316191d'/%3E%3Crect x='3' y='9' width='2.5' height='4' fill='%23f6f7f5'/%3E%3Crect x='6.75' y='6' width='2.5' height='7' fill='%23f6f7f5'/%3E%3Crect x='10.5' y='3' width='2.5' height='10' fill='%236ba7e8'/%3E%3C/svg%3E">
   <title>LabSense Operational Metrics</title>
   <style>
     :root {
-      --bg: #0b1220;
-      --panel: #131d31;
-      --line: #23314d;
-      --text: #e6edf7;
-      --muted: #8fa3bf;
-      --ok: #22c55e;
-      --warn: #f59e0b;
-      --bad: #ef4444;
-      --accent: #38bdf8;
+      color-scheme: light dark;
+      --paper: light-dark(#f6f7f5, #131618);
+      --well: light-dark(#ffffff, #1b1f23);
+      --well-hover: light-dark(#edf0ec, #23282e);
+      --ink: light-dark(#16191d, #e9ecee);
+      --ink-secondary: light-dark(#444c56, #adb5bd);
+      --ink-quiet: light-dark(#626b76, #87929e);
+      --rule: light-dark(rgba(22, 25, 29, 0.13), rgba(233, 236, 238, 0.13));
+      --rule-soft: light-dark(rgba(22, 25, 29, 0.075), rgba(233, 236, 238, 0.075));
+      --rule-strong: light-dark(rgba(22, 25, 29, 0.26), rgba(233, 236, 238, 0.24));
+      --signal: light-dark(#1d5fa7, #6ba7e8);
+      --ok: light-dark(#1c6b45, #57b887);
+      --warn: light-dark(#9a5b00, #e0a33b);
+      --warn-wash: light-dark(rgba(154, 91, 0, 0.085), rgba(224, 163, 59, 0.13));
+      --bad: light-dark(#b42318, #ef6b61);
+      --bad-wash: light-dark(rgba(180, 35, 24, 0.085), rgba(239, 107, 97, 0.14));
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, Roboto, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
     }
+
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    html {
+      background: var(--paper);
+      color: var(--ink);
+    }
+
     body {
       margin: 0;
-      padding: 20px;
-      font: 14px/1.45 system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--text);
+      min-height: 100vh;
+      font: 14px/1.5 var(--font-sans);
+      background: var(--paper);
+      color: var(--ink);
+      -webkit-font-smoothing: antialiased;
     }
-    header, .bar {
+
+    a {
+      color: var(--signal);
+      text-decoration: none;
+    }
+
+    a:hover { text-decoration: underline; }
+
+    :focus-visible {
+      outline: 2px solid var(--signal);
+      outline-offset: 2px;
+    }
+
+    button, input {
+      font: inherit;
+      color: inherit;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 12.5px;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .shell {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 0 24px 48px;
+    }
+
+    .masthead {
       display: flex;
-      gap: 12px;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 14px 24px;
+      padding: 20px 0 14px;
+      border-bottom: 1px solid var(--rule-strong);
+    }
+
+    .masthead h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+
+    .status-line {
+      margin: 6px 0 0;
+      display: flex;
       flex-wrap: wrap;
       align-items: center;
-    }
-    header {
-      justify-content: space-between;
-      margin-bottom: 16px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--line);
-    }
-    h1 { margin: 0; font-size: 20px; }
-    h2 {
-      margin: 0 0 10px;
+      gap: 6px 16px;
       font-size: 13px;
-      color: var(--muted);
-      text-transform: uppercase;
-      letter-spacing: .6px;
+      color: var(--ink-secondary);
     }
-    .pill {
+
+    .svc-state {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 5px;
+      white-space: nowrap;
+    }
+
+    .svc-state[data-tone="ok"] .svc-val { color: var(--ok); }
+
+    .svc-state[data-tone="warn"] {
+      padding: 1px 6px;
+      background: var(--warn-wash);
+      border-left: 2px solid var(--warn);
+      color: var(--ink);
+    }
+
+    .svc-state[data-tone="warn"] .svc-val {
+      color: var(--warn);
+      font-weight: 600;
+    }
+
+    .svc-state[data-tone="down"] {
+      padding: 1px 6px;
+      background: var(--bad-wash);
+      border-left: 2px solid var(--bad);
+      color: var(--ink);
+    }
+
+    .svc-state[data-tone="down"] .svc-val {
+      color: var(--bad);
+      font-weight: 600;
+    }
+
+    .freshness {
+      color: var(--ink-quiet);
+    }
+
+    .freshness[data-stale="true"] {
+      color: var(--warn);
+      font-weight: 600;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 30px;
+      padding: 4px 11px;
+      border: 1px solid var(--rule-strong);
+      border-radius: 3px;
+      background: var(--well);
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--well-hover);
+      border-color: var(--signal);
+    }
+
+    .btn[aria-pressed="true"] {
+      border-color: var(--signal);
+      color: var(--signal);
+      font-weight: 600;
+    }
+
+    .btn-row {
+      min-height: 24px;
+      padding: 1px 8px;
+      font-size: 12px;
+      background: transparent;
+      border-color: var(--rule);
+      color: var(--ink-secondary);
+    }
+
+    .btn-row:hover:not(:disabled) {
+      color: var(--ink);
+      border-color: var(--signal);
+      background: var(--well-hover);
+    }
+
+    .notice {
+      margin-top: 14px;
+      padding: 9px 14px;
+      border-left: 3px solid var(--bad);
+      background: var(--bad-wash);
+      color: var(--ink);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+
+    .notice[data-level="warn"] {
+      border-left-color: var(--warn);
+      background: var(--warn-wash);
+    }
+
+    .noscript-note {
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-left: 3px solid var(--signal);
+      background: var(--well);
+      font-size: 13px;
+      color: var(--ink-secondary);
+    }
+
+    .vitals {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 20px 28px;
+      padding: 20px 0 22px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .vital {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .vital-label {
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-secondary);
+    }
+
+    .vital-number {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 26px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+      color: var(--ink);
+    }
+
+    .vital-detail {
+      font-size: 12.5px;
+      color: var(--ink-quiet);
+    }
+
+    .tone-warn { color: var(--warn); }
+    .tone-bad { color: var(--bad); }
+
+    .breakdowns {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 24px 32px;
+      padding: 22px 0 26px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .panel {
+      min-width: 0;
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px 12px;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .section-meta {
+      font-size: 12.5px;
+      color: var(--ink-quiet);
+    }
+
+    .meter-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .meter-row {
+      display: grid;
+      grid-template-columns: minmax(96px, 1.15fr) minmax(72px, 1fr) 88px;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 0;
+      border-bottom: 1px solid var(--rule-soft);
+      font-size: 13px;
+    }
+
+    .meter-row:last-child { border-bottom: 0; }
+
+    .meter-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .meter-link {
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--signal);
+      cursor: pointer;
+      text-align: left;
+      font: inherit;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .meter-link:hover { text-decoration: underline; }
+    .meter-link[aria-pressed="true"] { font-weight: 700; text-decoration: underline; }
+
+    .track {
+      position: relative;
+      height: 6px;
+      background: var(--rule-soft);
+    }
+
+    .fill {
+      height: 100%;
+      background: var(--signal);
+    }
+
+    .fill.warn { background: var(--warn); }
+    .fill.bad { background: var(--bad); }
+
+    .threshold-mark {
+      position: absolute;
+      top: -2px;
+      bottom: -2px;
+      width: 1.5px;
+      background: var(--ink);
+      opacity: 0.65;
+    }
+
+    .meter-val {
+      text-align: right;
+      white-space: nowrap;
+      color: var(--ink-secondary);
+    }
+
+    .meter-val.bad {
+      color: var(--bad);
+      font-weight: 600;
+    }
+
+    .ledger {
+      padding-top: 24px;
+    }
+
+    .ledger-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .filter-input {
+      min-height: 28px;
+      min-width: 220px;
       padding: 3px 9px;
-      border-radius: 999px;
+      border: 1px solid var(--rule-strong);
+      border-radius: 3px;
+      background: var(--well);
+      color: var(--ink);
+      font-size: 13px;
+    }
+
+    .filter-input::placeholder { color: var(--ink-quiet); }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    th, td {
+      padding: 8px 10px 8px 0;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--rule-soft);
+    }
+
+    th {
       font-size: 12px;
       font-weight: 600;
-      border: 1px solid var(--line);
-      background: var(--panel);
+      color: var(--ink-secondary);
+      border-bottom: 1px solid var(--rule);
+      white-space: nowrap;
     }
-    .up { color: var(--ok); border-color: rgba(34, 197, 94, .45); }
-    .down { color: var(--bad); border-color: rgba(239, 68, 68, .5); }
-    button {
-      background: var(--panel);
-      color: var(--text);
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      padding: 6px 10px;
-      cursor: pointer;
-      font-size: 12px;
+
+    th.num, td.num {
+      text-align: right;
+      padding-right: 14px;
     }
-    button:hover { border-color: var(--accent); }
-    .banner {
-      display: none;
-      margin: 0 0 12px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      background: rgba(239, 68, 68, .15);
-      border: 1px solid rgba(239, 68, 68, .5);
-      color: #fecaca;
+
+    tbody tr:hover { background: var(--well-hover); }
+
+    .empty {
+      padding: 12px 0;
+      color: var(--ink-quiet);
+      font-style: italic;
     }
-    .grid {
-      display: grid;
-      gap: 12px;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      margin-bottom: 16px;
-    }
-    .split {
-      display: grid;
-      gap: 12px;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-      margin-bottom: 16px;
-    }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 14px;
-    }
-    .kpi { font-size: 26px; font-weight: 700; margin: 2px 0 4px; }
-    .sub { font-size: 12px; color: var(--muted); }
-    .warn-text { color: var(--warn); }
-    .bad-text { color: var(--bad); }
-    .bar-row {
-      display: grid;
-      grid-template-columns: 110px 1fr 72px;
-      gap: 8px;
+
+    .foot {
+      margin-top: 32px;
+      padding-top: 14px;
+      border-top: 1px solid var(--rule);
+      display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      margin: 6px 0;
-      font-size: 13px;
+      justify-content: space-between;
+      gap: 8px 16px;
+      font-size: 12.5px;
+      color: var(--ink-quiet);
     }
-    .track {
-      height: 8px;
-      border-radius: 999px;
-      background: var(--bg);
+
+    .foot-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+    }
+
+    dialog.payload-dialog {
+      margin: auto;
+      padding: 0;
+      width: min(720px, calc(100vw - 24px));
+      max-height: calc(100vh - 32px);
+      border: 1px solid var(--rule-strong);
+      border-radius: 4px;
+      background: var(--well);
+      color: var(--ink);
+    }
+
+    dialog.payload-dialog::backdrop {
+      background: rgba(10, 12, 14, 0.56);
+    }
+
+    dialog.payload-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .dlg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .dlg-head h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
       overflow: hidden;
-      border: 1px solid var(--line);
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
-    .fill { height: 100%; background: var(--accent); }
-    .fill.bad { background: var(--bad); }
-    .fill.warn { background: var(--warn); }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td {
-      text-align: left;
-      padding: 7px 8px;
-      border-bottom: 1px solid var(--line);
-      vertical-align: top;
+
+    .dlg-body {
+      padding: 14px 16px;
+      overflow: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; }
-    .empty { color: var(--muted); font-style: italic; padding: 8px 0; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+
+    .dlg-pre {
+      margin: 0;
+      padding: 12px;
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      font: 12px/1.5 var(--font-mono);
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .dlg-fallback {
+      width: 100%;
+      min-height: 90px;
+      padding: 8px;
+      border: 1px solid var(--signal);
+      background: var(--paper);
+      color: var(--ink);
+      font: 12px/1.45 var(--font-mono);
+    }
+
+    .dlg-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--rule);
+    }
+
+    @media (max-width: 960px) {
+      .vitals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .breakdowns { grid-template-columns: 1fr; }
+    }
+
+    @media (max-width: 560px) {
+      .shell { padding: 0 14px 36px; }
+      .vitals { grid-template-columns: 1fr; gap: 16px; }
+      .filter-input { min-width: 0; width: 100%; }
+    }
+
+    @media (forced-colors: active) {
+      .btn, .svc-state[data-tone="warn"], .svc-state[data-tone="down"], .notice, dialog.payload-dialog {
+        border: 1px solid ButtonText;
+      }
+      .fill {
+        background: Highlight;
+        forced-color-adjust: none;
+      }
+    }
   </style>
 </head>
 <body data-fetch-timeout-ms="5000">
-  <header>
-    <div>
-      <h1>LabSense Operational Metrics</h1>
-      <div class="sub" id="updated-at">Waiting for first refresh...</div>
+  <div class="shell">
+    <header class="masthead">
+      <div>
+        <h1>LabSense Operational Metrics</h1>
+        <div class="status-line">
+          <span class="svc-state" id="pill-webhook" data-tone="pending"><span>Webhook</span><span class="svc-val mono">...</span></span>
+          <span class="svc-state" id="pill-ingestor" data-tone="pending"><span>Ingestor</span><span class="svc-val mono">...</span></span>
+          <span class="svc-state" id="pill-predictor" data-tone="pending"><span>Predictor</span><span class="svc-val mono">...</span></span>
+          <span class="freshness mono" id="updated-at">Waiting for first refresh...</span>
+        </div>
+      </div>
+      <div class="toolbar js-only" hidden>
+        <button class="btn" id="btn-refresh" type="button">Refresh</button>
+        <button class="btn" id="btn-toggle" type="button" aria-pressed="false">Pause</button>
+        <button class="btn" id="btn-snapshot" type="button">Snapshot JSON</button>
+      </div>
+    </header>
+
+    <noscript>
+      <div class="noscript-note">
+        Live polling requires JavaScript. Direct endpoints:
+        <a href="/metrics-summary">/metrics-summary</a>,
+        <a href="/alerts">/alerts</a>,
+        <a href="/pipeline-alerts">/pipeline-alerts</a>,
+        <a href="/health">/health</a>.
+      </div>
+    </noscript>
+
+    <div class="notice" id="error-banner" role="alert" hidden>
+      <span id="error-banner-text"></span>
+      <button class="btn btn-row" id="btn-retry" type="button">Retry</button>
     </div>
-    <div class="bar">
-      <span class="pill" id="pill-webhook">Webhook: ...</span>
-      <span class="pill" id="pill-ingestor">Ingestor: ...</span>
-      <span class="pill" id="pill-predictor">Predictor: ...</span>
-      <button id="btn-refresh" type="button">Refresh</button>
-      <button id="btn-toggle" type="button">Pause</button>
+
+    <div class="notice" id="breach-banner" role="status" hidden>
+      <span id="breach-banner-text"></span>
     </div>
-  </header>
-  <div class="banner" id="error-banner" role="alert"></div>
-  <section class="grid">
-    <div class="card">
-      <h2>Ingest Rate</h2>
-      <div class="kpi" id="kpi-rate">—</div>
-      <div class="sub" id="kpi-valid">Ingestor waiting...</div>
+
+    <div id="live-region" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <main>
+      <section class="vitals" aria-label="Operational summary">
+        <div class="vital">
+          <span class="vital-label">Ingest rate</span>
+          <span class="vital-number" id="kpi-rate">—</span>
+          <span class="vital-detail mono" id="kpi-valid">Waiting for ingestor</span>
+        </div>
+        <div class="vital">
+          <span class="vital-label">Dead-letter queue</span>
+          <span class="vital-number" id="kpi-dlq">—</span>
+          <span class="vital-detail mono" id="kpi-dlq-rate">DLQ rate: —</span>
+        </div>
+        <div class="vital">
+          <span class="vital-label">Alerts &amp; predictions</span>
+          <span class="vital-number" id="kpi-alerts">0 fault</span>
+          <span class="vital-detail mono" id="kpi-preds">Predictions: — · Pipeline: 0</span>
+        </div>
+        <div class="vital">
+          <span class="vital-label">Latency (lifetime avg / tail)</span>
+          <span class="vital-number" id="kpi-ingest-lat">—</span>
+          <span class="vital-detail mono" id="kpi-pred-lat">Predictor avg / p99: —</span>
+        </div>
+      </section>
+
+      <section class="breakdowns" aria-label="Metric breakdowns">
+        <div class="panel">
+          <div class="section-head">
+            <h2>DLQ by reason</h2>
+            <span class="section-meta mono" id="dlq-meta">Target &lt; 5%</span>
+          </div>
+          <ul class="meter-list" id="dlq-list"></ul>
+        </div>
+
+        <div class="panel">
+          <div class="section-head">
+            <h2>Feature drift (PSI)</h2>
+            <span class="section-meta mono" id="drift-meta">Retrain ≥ 0.20</span>
+          </div>
+          <ul class="meter-list" id="drift-list"></ul>
+        </div>
+
+        <div class="panel">
+          <div class="section-head">
+            <h2>Faults by sensor</h2>
+            <span class="section-meta mono" id="sensor-meta">54 motes</span>
+          </div>
+          <ul class="meter-list" id="sensor-list"></ul>
+        </div>
+      </section>
+
+      <section class="ledger" aria-labelledby="fault-heading">
+        <div class="section-head">
+          <div>
+            <h2 id="fault-heading">Fault alerts</h2>
+          </div>
+          <div class="ledger-controls js-only" hidden>
+            <span class="section-meta mono" id="fault-count">0 shown</span>
+            <button class="btn btn-row" id="btn-clear-mote" type="button" hidden></button>
+            <label class="sr-only" for="alert-filter">Filter fault alerts</label>
+            <input class="filter-input" id="alert-filter" type="search" placeholder="Filter mote, feature, model...">
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time (UTC)</th>
+                <th>Mote</th>
+                <th>Coordinates</th>
+                <th class="num">Score</th>
+                <th class="num">Windows</th>
+                <th>Deviating features</th>
+                <th>Model</th>
+                <th>Payload</th>
+              </tr>
+            </thead>
+            <tbody id="fault-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="ledger" aria-labelledby="pipeline-heading">
+        <div class="section-head">
+          <h2 id="pipeline-heading">Pipeline alerts</h2>
+          <span class="section-meta mono" id="pipeline-count">0 shown</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Occurred (UTC)</th>
+                <th>Flow / task</th>
+                <th>Error</th>
+                <th>Message</th>
+                <th>Run ID</th>
+                <th>Payload</th>
+              </tr>
+            </thead>
+            <tbody id="pipeline-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>Intel Lab 54-mote DataOps–MLOps monitor</span>
+      <nav class="foot-links" aria-label="Raw endpoints">
+        <a href="/metrics-summary">/metrics-summary</a>
+        <a href="/alerts">/alerts</a>
+        <a href="/pipeline-alerts">/pipeline-alerts</a>
+        <a href="/health">/health</a>
+      </nav>
+    </footer>
+  </div>
+
+  <dialog class="payload-dialog" id="payload-dialog" aria-labelledby="dlg-title">
+    <div class="dlg-head">
+      <h2 id="dlg-title">Payload</h2>
+      <button class="btn btn-row" id="btn-close-dlg" type="button">Close</button>
     </div>
-    <div class="card">
-      <h2>Dead-Letter Queue</h2>
-      <div class="kpi" id="kpi-dlq">—</div>
-      <div class="sub" id="kpi-dlq-rate">DLQ Rate: —</div>
+    <div class="dlg-body" id="dlg-body">
+      <pre class="dlg-pre" id="dlg-pre"></pre>
     </div>
-    <div class="card">
-      <h2>Alerts &amp; Predictions</h2>
-      <div class="kpi" id="kpi-alerts">0 fault</div>
-      <div class="sub" id="kpi-preds">Predictions: — · Pipeline: 0</div>
+    <div class="dlg-foot">
+      <span class="section-meta mono" id="dlg-status"></span>
+      <button class="btn btn-row" id="btn-copy-json" type="button">Copy JSON</button>
     </div>
-    <div class="card">
-      <h2>Latency (lifetime avg / tail)</h2>
-      <div class="kpi" id="kpi-ingest-lat">—</div>
-      <div class="sub" id="kpi-pred-lat">Predictor avg / p99: —</div>
-    </div>
-  </section>
-  <section class="split">
-    <div class="card">
-      <h2>Fault Counts per Sensor</h2>
-      <div id="sensor-bars"></div>
-    </div>
-    <div class="card">
-      <h2>DLQ Reasons &amp; Drift PSI</h2>
-      <div id="dlq-bars"></div>
-      <div id="drift-bars" style="margin-top:12px"></div>
-    </div>
-  </section>
-  <section class="card" style="margin-bottom:16px">
-    <h2>Recent Fault Alerts</h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Waktu</th>
-            <th>Mote</th>
-            <th>Lokasi</th>
-            <th>Score</th>
-            <th>Win</th>
-            <th>Fitur Menyimpang</th>
-            <th>Model</th>
-          </tr>
-        </thead>
-        <tbody id="fault-tbody"></tbody>
-      </table>
-    </div>
-  </section>
-  <section class="card">
-    <h2>Recent Pipeline Alerts</h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Occurred</th>
-            <th>Flow / Task</th>
-            <th>Error</th>
-            <th>Message</th>
-            <th>Run ID</th>
-          </tr>
-        </thead>
-        <tbody id="pipeline-tbody"></tbody>
-      </table>
-    </div>
-  </section>
+  </dialog>
+
   <script>
     const FETCH_TIMEOUT_MS = Number(document.body.dataset.fetchTimeoutMs) || 5000;
-    let paused = false, inFlight = false, timerId = null, lastUpdated = "";
+    const POLL_MS = 3000;
+    const STALE_MS = POLL_MS * 2;
+    const DLQ_WARN_PCT = 5.0;
+    const INGEST_P95_LIMIT_MS = 100.0;
+    const PRED_P99_LIMIT_MS = 50.0;
+    const PSI_LIMIT = 0.2;
+
+    const appState = {
+      snapshot: null,
+      paused: false,
+      inFlight: false,
+      pollTimer: null,
+      lastSuccessMs: null,
+      lastUpdatedClock: "",
+      fetchError: null,
+      filterText: "",
+      selectedMote: null,
+      faultKey: "",
+      pipeKey: "",
+      dialogPayload: "",
+      dialogOpener: null
+    };
+
     const byId = id => document.getElementById(id);
     const fmtNum = (num, digits) => Number.isFinite(num) ? num.toFixed(digits) : "—";
     const fmtMs = ms => Number.isFinite(ms) ? `${ms.toFixed(1)} ms` : "—";
-    const makeEl = (tag, cls, txt) => {
+
+    const createEl = (tag, cls, text) => {
       const node = document.createElement(tag);
       if (cls) node.className = cls;
-      if (txt !== undefined) node.textContent = txt;
+      if (text !== undefined) node.textContent = text;
       return node;
     };
 
-    function updateStatusText() {
-      if (lastUpdated) byId("updated-at").textContent = `Updated ${lastUpdated} · ${paused ? "paused" : "auto-refresh 3s"}`;
+    function fmtUtc(iso) {
+      if (!iso) return "—";
+      const parsed = Date.parse(iso);
+      if (!Number.isFinite(parsed)) return String(iso);
+      return `${new Date(parsed).toISOString().slice(0, 19).replace("T", " ")}Z`;
     }
 
-    function setPill(id, label, up, err) {
+    function fmtLatencyPair(avgMs, tailMs) {
+      if (Number.isFinite(avgMs) && Number.isFinite(tailMs)) {
+        return `${avgMs.toFixed(1)} / ${tailMs.toFixed(1)} ms`;
+      }
+      return `${fmtMs(avgMs)} / ${fmtMs(tailMs)}`;
+    }
+
+    function setServiceState(id, tone, statusText, detail) {
       const node = byId(id);
-      node.className = `pill ${up ? "up" : "down"}`;
-      node.textContent = `${label}: ${up ? "UP" : "UNREACHABLE"}`;
-      node.title = err || "";
+      if (!node) return;
+      node.dataset.tone = tone;
+      node.title = detail || "";
+      const val = node.querySelector(".svc-val");
+      if (val) val.textContent = statusText;
     }
 
-    function renderBars(containerId, entries, emptyText, toneFn) {
-      const host = byId(containerId);
-      host.replaceChildren();
-      if (!entries.length) return host.append(makeEl("div", "empty", emptyText));
-      const maxVal = Math.max(...entries.map(entry => entry[1]), 1);
-      for (const [label, val, display] of entries) {
-        const row = makeEl("div", "bar-row");
-        const track = makeEl("div", "track");
-        const fill = makeEl("div", `fill ${toneFn ? toneFn(val) : ""}`);
-        fill.style.width = `${Math.min(100, Math.max(4, (val / maxVal) * 100))}%`;
-        track.append(fill);
-        row.append(makeEl("span", "mono", label), track, makeEl("span", "mono", display ?? String(val)));
-        host.append(row);
+    function updateStatusText() {
+      const el = byId("updated-at");
+      if (!el) return;
+      if (appState.fetchError) {
+        const retained = appState.lastSuccessMs ? ` · last ok ${Math.round((Date.now() - appState.lastSuccessMs) / 1000)}s ago` : "";
+        el.textContent = `Offline${retained}`;
+        el.dataset.stale = "true";
+        return;
       }
+      if (!appState.lastSuccessMs) {
+        el.textContent = appState.paused ? "Paused before first refresh" : "Waiting for first refresh...";
+        el.dataset.stale = "false";
+        return;
+      }
+      const ageMs = Math.max(0, Date.now() - appState.lastSuccessMs);
+      const isStale = !appState.paused && ageMs > STALE_MS;
+      const mode = appState.paused ? "paused" : isStale ? "stale" : "3s poll";
+      el.textContent = `Updated ${appState.lastUpdatedClock} (${Math.round(ageMs / 1000)}s ago · ${mode})`;
+      el.dataset.stale = String(isStale);
     }
 
-    function renderTable(tbodyId, rows, cols, emptyText) {
-      const body = byId(tbodyId);
-      body.replaceChildren();
+    function collectActiveBreaches(snap) {
+      const ing = snap.ingestor || {};
+      const pred = snap.predictor || {};
+      const alerts = snap.alerts || {};
+      const issues = [];
+      let level = "warn";
+      if (ing.status !== "up") {
+        issues.push(`Ingestor unreachable (${ing.error || "scrape failed"})`);
+        level = "bad";
+      }
+      if (pred.status !== "up") {
+        issues.push(`Predictor unreachable (${pred.error || "scrape failed"})`);
+        level = "bad";
+      }
+      if (ing.status === "up" && Number.isFinite(ing.dlq_rate_pct) && ing.dlq_rate_pct >= DLQ_WARN_PCT) {
+        issues.push(`DLQ rate ${ing.dlq_rate_pct.toFixed(2)}% exceeds ${DLQ_WARN_PCT}%`);
+        level = "bad";
+      }
+      if (pred.status === "up") {
+        const drifting = Object.entries(pred.drift_psi || {})
+          .filter(([, psi]) => Number.isFinite(psi) && psi >= PSI_LIMIT)
+          .sort((a, b) => b[1] - a[1]);
+        if (drifting.length) {
+          issues.push(`Drift PSI ${drifting[0][0]} = ${drifting[0][1].toFixed(3)} (>= ${PSI_LIMIT.toFixed(2)})`);
+        }
+      }
+      if (alerts.pipeline_total > 0) {
+        issues.push(`${alerts.pipeline_total} pipeline failure${alerts.pipeline_total === 1 ? "" : "s"}`);
+        level = "bad";
+      }
+      return { issues, level };
+    }
+
+    function renderServicesAndBreaches(snap) {
+      const ing = snap.ingestor || {};
+      const pred = snap.predictor || {};
+      const ingUp = ing.status === "up";
+      const predUp = pred.status === "up";
+      const highDlq = ingUp && ing.dlq_rate_pct >= DLQ_WARN_PCT;
+      const slowPred = predUp && pred.latency_p99_ms >= PRED_P99_LIMIT_MS;
+
+      setServiceState("pill-webhook", "ok", "ok", "");
+      setServiceState("pill-ingestor", !ingUp ? "down" : highDlq ? "warn" : "ok", !ingUp ? "unreachable" : highDlq ? "high DLQ" : "ok", ing.error);
+      setServiceState("pill-predictor", !predUp ? "down" : slowPred ? "warn" : "ok", !predUp ? "unreachable" : slowPred ? "slow p99" : "ok", pred.error);
+
+      const { issues, level } = collectActiveBreaches(snap);
+      const banner = byId("breach-banner");
+      banner.hidden = issues.length === 0;
+      banner.dataset.level = level;
+      byId("breach-banner-text").textContent = issues.join(" · ");
+    }
+
+    function renderVitals(snap) {
+      const ing = snap.ingestor || {};
+      const pred = snap.predictor || {};
+      const alerts = snap.alerts || {};
+      const ingUp = ing.status === "up";
+      const predUp = pred.status === "up";
+
+      byId("kpi-rate").textContent = ingUp && Number.isFinite(ing.ingest_rate_per_sec)
+        ? `${ing.ingest_rate_per_sec.toFixed(1)} msg/s`
+        : "—";
+      byId("kpi-valid").textContent = ingUp ? `Valid: ${ing.valid_total}` : "Ingestor unreachable.";
+
+      const dlqEl = byId("kpi-dlq");
+      dlqEl.textContent = ingUp ? String(ing.dlq_total) : "—";
+      dlqEl.className = `vital-number ${ingUp ? (ing.dlq_rate_pct >= DLQ_WARN_PCT ? "tone-bad" : ing.dlq_total > 0 ? "tone-warn" : "") : ""}`;
+      byId("kpi-dlq-rate").textContent = ingUp && Number.isFinite(ing.dlq_rate_pct)
+        ? `DLQ rate: ${ing.dlq_rate_pct.toFixed(2)}%`
+        : "DLQ rate: —";
+
+      const alertsEl = byId("kpi-alerts");
+      alertsEl.textContent = `${alerts.fault_total} fault`;
+      alertsEl.className = `vital-number ${alerts.fault_total > 0 ? "tone-warn" : ""}`;
+      byId("kpi-preds").textContent = `${predUp ? `Predictions: ${pred.predictions_total}` : "Predictor unreachable."} · Pipeline: ${alerts.pipeline_total}`;
+
+      const ingLat = byId("kpi-ingest-lat");
+      ingLat.textContent = ingUp ? fmtLatencyPair(ing.batch_latency_avg_ms, ing.batch_latency_p95_ms) : "—";
+      ingLat.className = `vital-number ${ingUp && Number.isFinite(ing.batch_latency_p95_ms) && ing.batch_latency_p95_ms >= INGEST_P95_LIMIT_MS ? "tone-warn" : ""}`;
+
+      const predLat = byId("kpi-pred-lat");
+      predLat.textContent = predUp ? `Predictor avg / p99: ${fmtLatencyPair(pred.latency_avg_ms, pred.latency_p99_ms)}` : "Predictor avg / p99: —";
+      predLat.className = `vital-detail mono ${predUp && Number.isFinite(pred.latency_p99_ms) && pred.latency_p99_ms >= PRED_P99_LIMIT_MS ? "tone-bad" : ""}`;
+    }
+
+    function renderMeterList(listId, rows, emptyText, opts) {
+      const list = byId(listId);
+      list.replaceChildren();
       if (!rows.length) {
-        const tr = makeEl("tr"), td = makeEl("td", "empty", emptyText);
-        td.colSpan = cols.length;
-        tr.append(td);
-        return body.append(tr);
+        list.append(createEl("li", "empty", emptyText));
+        return;
       }
+      const ceiling = opts.ceiling || Math.max(...rows.map(r => r.metric), 1);
       for (const row of rows) {
-        const tr = makeEl("tr");
-        for (const [getter, cls] of cols) tr.append(makeEl("td", cls || "", getter(row)));
-        body.append(tr);
+        const li = createEl("li", "meter-row");
+        let labelNode;
+        if (opts.onSelect) {
+          labelNode = createEl("button", "meter-link mono", row.label);
+          labelNode.type = "button";
+          labelNode.setAttribute("aria-pressed", String(opts.activeKey === row.key));
+          labelNode.addEventListener("click", () => opts.onSelect(row.key));
+        } else {
+          labelNode = createEl("span", "meter-name mono", row.label);
+        }
+
+        const track = createEl("div", "track");
+        const fill = createEl("div", `fill ${row.tone || ""}`);
+        fill.style.width = `${Math.min(100, Math.max(3, (row.metric / ceiling) * 100))}%`;
+        track.append(fill);
+        if (Number.isFinite(opts.threshold)) {
+          const mark = createEl("div", "threshold-mark");
+          mark.style.left = `${Math.min(100, (opts.threshold / ceiling) * 100)}%`;
+          track.append(mark);
+        }
+
+        const valNode = createEl("span", `meter-val mono ${row.tone === "bad" ? "bad" : ""}`, row.display);
+        if (row.hint) valNode.title = row.hint;
+        li.append(labelNode, track, valNode);
+        list.append(li);
       }
     }
 
-    function sensorFaultEntries(alertMap, predMap) {
+    function mergeSensorCounts(alertMap, predMap) {
       const motes = new Set([...Object.keys(alertMap || {}), ...Object.keys(predMap || {})]);
       return [...motes].map(mote => {
-        const alertCount = (alertMap || {})[mote] || 0, predCount = (predMap || {})[mote] || 0;
-        const label = alertCount && predCount ? `${alertCount}a/${predCount}p` : alertCount ? `${alertCount} alert` : `${predCount} pred`;
-        return [`mote ${mote}`, Math.max(alertCount, predCount), label, Number(mote)];
-      }).filter(entry => entry[1] > 0).sort((left, right) => right[1] - left[1] || left[3] - right[3]).map(([label, val, text]) => [label, val, text]);
+        const aCnt = (alertMap || {})[mote] || 0;
+        const pCnt = (predMap || {})[mote] || 0;
+        const display = aCnt && pCnt ? `${aCnt} / ${pCnt}` : aCnt ? `${aCnt} alert` : `${pCnt} pred`;
+        const hint = `${aCnt} fault alert${aCnt === 1 ? "" : "s"}, ${pCnt} predictor fault${pCnt === 1 ? "" : "s"}`;
+        return { key: mote, label: `mote #${mote}`, metric: Math.max(aCnt, pCnt), display, hint, tone: "bad", num: Number(mote) };
+      }).filter(entry => entry.metric > 0).sort((a, b) => b.metric - a.metric || a.num - b.num);
     }
 
-    function renderKpis(ing, pred, alerts, ingUp, predUp) {
-      byId("kpi-rate").textContent = ingUp && Number.isFinite(ing.ingest_rate_per_sec) ? `${ing.ingest_rate_per_sec.toFixed(1)} msg/s` : "—";
-      byId("kpi-valid").textContent = ingUp ? `Valid: ${ing.valid_total}` : "Ingestor unreachable";
-      byId("kpi-dlq").textContent = ingUp ? String(ing.dlq_total) : "—";
-      byId("kpi-dlq").className = `kpi ${ingUp ? (ing.dlq_rate_pct >= 5 ? "bad-text" : ing.dlq_total > 0 ? "warn-text" : "") : ""}`;
-      byId("kpi-dlq-rate").textContent = ingUp && Number.isFinite(ing.dlq_rate_pct) ? `DLQ Rate: ${ing.dlq_rate_pct.toFixed(2)}%` : "DLQ Rate: —";
-      byId("kpi-alerts").textContent = `${alerts.fault_total} fault`;
-      byId("kpi-preds").textContent = `${predUp ? `Predictions: ${pred.predictions_total}` : "Predictor unreachable"} · Pipeline alerts: ${alerts.pipeline_total}`;
-      byId("kpi-ingest-lat").textContent = ingUp ? `${fmtMs(ing.batch_latency_avg_ms)} / ${fmtMs(ing.batch_latency_p95_ms)}` : "—";
-      byId("kpi-pred-lat").textContent = predUp ? `Predictor avg / p99: ${fmtMs(pred.latency_avg_ms)} / ${fmtMs(pred.latency_p99_ms)}` : "Predictor avg / p99: —";
-      byId("kpi-pred-lat").className = `sub ${predUp && Number.isFinite(pred.latency_p99_ms) && pred.latency_p99_ms >= 50 ? "bad-text" : ""}`;
-    }
+    function renderBreakdowns(snap) {
+      const ing = snap.ingestor || {};
+      const pred = snap.predictor || {};
+      const alerts = snap.alerts || {};
+      const ingUp = ing.status === "up";
+      const predUp = pred.status === "up";
 
-    function renderPanels(ing, pred, alerts, ingUp, predUp) {
-      const dlqEntries = Object.entries(ing.dlq_by_reason || {}).filter(([, count]) => count > 0).sort((a, b) => b[1] - a[1]);
-      const driftEntries = Object.entries(pred.drift_psi || {}).filter(([, psi]) => Number.isFinite(psi)).sort((a, b) => b[1] - a[1]).map(([feature, psi]) => [`PSI ${feature}`, psi, psi.toFixed(3)]);
+      const dlqRows = Object.entries(ing.dlq_by_reason || {})
+        .filter(([, cnt]) => cnt > 0)
+        .sort((a, b) => b[1] - a[1])
+        .map(([reason, cnt]) => ({
+          key: reason,
+          label: reason,
+          metric: cnt,
+          display: String(cnt),
+          tone: ing.dlq_rate_pct >= DLQ_WARN_PCT ? "bad" : "warn"
+        }));
+      byId("dlq-meta").textContent = ingUp ? `${dlqRows.length} reason${dlqRows.length === 1 ? "" : "s"} · target < 5%` : "Ingestor offline";
+      renderMeterList("dlq-list", dlqRows, ingUp ? "No DLQ records." : "Ingestor unreachable.", {});
+
+      const driftRows = Object.entries(pred.drift_psi || {})
+        .filter(([, psi]) => Number.isFinite(psi))
+        .sort((a, b) => b[1] - a[1])
+        .map(([feature, psi]) => ({
+          key: feature,
+          label: feature,
+          metric: psi,
+          display: psi >= PSI_LIMIT ? `${psi.toFixed(3)} drift` : psi.toFixed(3),
+          tone: psi >= PSI_LIMIT ? "bad" : psi >= 0.1 ? "warn" : ""
+        }));
+      const driftMax = Math.max(...driftRows.map(r => r.metric), 0.3);
+      byId("drift-meta").textContent = predUp ? `Retrain ≥ ${PSI_LIMIT.toFixed(2)}` : "Predictor offline";
+      renderMeterList("drift-list", driftRows, predUp ? "No drift PSI reported yet." : "Predictor unreachable.", {
+        ceiling: driftMax,
+        threshold: PSI_LIMIT
+      });
+
+      const sensorRows = mergeSensorCounts(alerts.faults_by_mote, pred.faults_by_mote);
+      byId("sensor-meta").textContent = sensorRows.length ? `${sensorRows.length} / 54 · alert / pred` : "0 / 54 active";
       const sensorEmpty = predUp ? "No sensor faults recorded yet." : "No fault alerts recorded (predictor unreachable).";
-      renderBars("sensor-bars", sensorFaultEntries(alerts.faults_by_mote, pred.faults_by_mote), sensorEmpty, () => "bad");
-      renderBars("dlq-bars", dlqEntries, ingUp ? "No DLQ records." : "Ingestor unreachable.", () => "warn");
-      renderBars("drift-bars", driftEntries, predUp ? "No drift PSI reported yet." : "Predictor unreachable.", psi => psi >= 0.2 ? "bad" : "");
+      renderMeterList("sensor-list", sensorRows, sensorEmpty, {
+        activeKey: appState.selectedMote,
+        onSelect: mote => {
+          appState.selectedMote = appState.selectedMote === mote ? null : mote;
+          renderFaultTable(appState.snapshot ? appState.snapshot.alerts : {});
+          if (appState.snapshot) renderBreakdowns(appState.snapshot);
+        }
+      });
     }
 
-    function renderTables(alerts) {
-      renderTable("fault-tbody", alerts.recent_faults, [
-        [row => row.waktu, "mono"], [row => `#${row.moteid}`, "mono"],
-        [row => `(${fmtNum(row.lokasi.x, 1)}, ${fmtNum(row.lokasi.y, 1)})`, "mono"],
-        [row => fmtNum(row.fault_score, 3), "mono"], [row => String(row.consecutive_windows), "mono"],
-        [row => row.fitur_menyimpang.map(feat => `${feat.feature}=${fmtNum(feat.value, 2)}`).join(", ") || "—", ""],
-        [row => row.model_version, "mono"],
-      ], "No fault alerts received yet.");
-      renderTable("pipeline-tbody", alerts.recent_pipeline, [
-        [row => row.occurred_at, "mono"], [row => `${row.flow_name} / ${row.task_name}`, "mono"],
-        [row => row.error_type, "bad-text mono"], [row => row.message, ""], [row => row.run_id, "mono"],
-      ], "No pipeline alerts received yet.");
+    function formatDeviations(features) {
+      if (!features || !features.length) return "—";
+      return features.map(feat => `${feat.feature}=${fmtNum(feat.value, 2)} (ref ${fmtNum(feat.baseline_mean, 2)})`).join(", ");
+    }
+
+    function renderEmptyTableRow(tbody, colSpan, message) {
+      const tr = createEl("tr");
+      const td = createEl("td", "empty", message);
+      td.colSpan = colSpan;
+      tr.append(td);
+      tbody.replaceChildren(tr);
+    }
+
+    function makeJsonButton(title, payload) {
+      const btn = createEl("button", "btn btn-row", "JSON");
+      btn.type = "button";
+      btn.addEventListener("click", ev => openPayloadDialog(title, payload, ev.currentTarget));
+      return btn;
+    }
+
+    function renderFaultTable(alerts) {
+      const query = appState.filterText.trim().toLowerCase();
+      const allFaults = (alerts && alerts.recent_faults) || [];
+      const faults = allFaults.filter(row => {
+        if (appState.selectedMote && String(row.moteid) !== appState.selectedMote) return false;
+        if (!query) return true;
+        const haystack = `${row.moteid} ${row.model_version} ${row.alert_id} ${(row.fitur_menyimpang || []).map(f => f.feature).join(" ")}`.toLowerCase();
+        return haystack.includes(query);
+      });
+
+      const clearMoteBtn = byId("btn-clear-mote");
+      clearMoteBtn.hidden = !appState.selectedMote;
+      if (appState.selectedMote) clearMoteBtn.textContent = `Clear mote #${appState.selectedMote}`;
+      byId("fault-count").textContent = faults.length === allFaults.length ? `${faults.length} shown` : `${faults.length} of ${allFaults.length}`;
+
+      const nextKey = JSON.stringify([appState.selectedMote, query, allFaults.length, faults.map(f => f.alert_id)]);
+      if (nextKey === appState.faultKey) return;
+      appState.faultKey = nextKey;
+
+      const faultBody = byId("fault-tbody");
+      if (!faults.length) {
+        renderEmptyTableRow(faultBody, 8, allFaults.length ? "No fault alerts match the active filter." : "No fault alerts received yet.");
+        return;
+      }
+      const rows = faults.map(row => {
+        const tr = createEl("tr");
+        const actionTd = createEl("td");
+        actionTd.append(makeJsonButton(`Fault alert · mote #${row.moteid}`, row));
+        tr.append(
+          createEl("td", "mono", fmtUtc(row.waktu)),
+          createEl("td", "mono", `#${row.moteid}`),
+          createEl("td", "mono", `(${fmtNum(row.lokasi && row.lokasi.x, 1)}, ${fmtNum(row.lokasi && row.lokasi.y, 1)})`),
+          createEl("td", "mono num", fmtNum(row.fault_score, 3)),
+          createEl("td", "mono num", String(row.consecutive_windows)),
+          createEl("td", "", formatDeviations(row.fitur_menyimpang)),
+          createEl("td", "mono", row.model_version || "—"),
+          actionTd
+        );
+        return tr;
+      });
+      faultBody.replaceChildren(...rows);
+    }
+
+    function renderPipelineTable(alerts) {
+      const pipes = (alerts && alerts.recent_pipeline) || [];
+      byId("pipeline-count").textContent = `${pipes.length} shown`;
+      const nextKey = JSON.stringify(pipes.map(p => p.alert_id));
+      if (nextKey === appState.pipeKey) return;
+      appState.pipeKey = nextKey;
+
+      const pipeBody = byId("pipeline-tbody");
+      if (!pipes.length) {
+        renderEmptyTableRow(pipeBody, 6, "No pipeline alerts received yet.");
+        return;
+      }
+      const rows = pipes.map(row => {
+        const tr = createEl("tr");
+        const actionTd = createEl("td");
+        actionTd.append(makeJsonButton(`Pipeline alert · ${row.task_name}`, row));
+        tr.append(
+          createEl("td", "mono", fmtUtc(row.occurred_at)),
+          createEl("td", "mono", `${row.flow_name} / ${row.task_name}`),
+          createEl("td", "mono tone-bad", row.error_type),
+          createEl("td", "", row.message),
+          createEl("td", "mono", row.run_id),
+          actionTd
+        );
+        return tr;
+      });
+      pipeBody.replaceChildren(...rows);
+    }
+
+    function openPayloadDialog(title, payload, opener) {
+      const dlg = byId("payload-dialog");
+      appState.dialogOpener = opener || document.activeElement;
+      appState.dialogPayload = JSON.stringify(payload, null, 2);
+      byId("dlg-title").textContent = title;
+      byId("dlg-pre").textContent = appState.dialogPayload;
+      byId("dlg-status").textContent = "";
+      const prevFallback = byId("dlg-body").querySelector(".dlg-fallback");
+      if (prevFallback) prevFallback.remove();
+      if (typeof dlg.showModal === "function") {
+        if (!dlg.open) dlg.showModal();
+      } else {
+        dlg.setAttribute("open", "");
+      }
+    }
+
+    function closePayloadDialog() {
+      const dlg = byId("payload-dialog");
+      if (typeof dlg.close === "function" && dlg.open) dlg.close();
+      else dlg.removeAttribute("open");
+    }
+
+    async function copyDialogPayload() {
+      const statusEl = byId("dlg-status");
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(appState.dialogPayload);
+          statusEl.textContent = "Copied to clipboard";
+          byId("live-region").textContent = "JSON payload copied to clipboard.";
+          return;
+        } catch (_err) {
+        }
+      }
+      const body = byId("dlg-body");
+      let area = body.querySelector(".dlg-fallback");
+      if (!area) {
+        area = createEl("textarea", "dlg-fallback");
+        area.readOnly = true;
+        area.setAttribute("aria-label", "Manual copy JSON");
+        body.prepend(area);
+      }
+      area.value = appState.dialogPayload;
+      area.focus();
+      area.select();
+      statusEl.textContent = "Clipboard unavailable — press Ctrl+C / Cmd+C";
+    }
+
+    function renderSnapshot(snap) {
+      if (!snap) return;
+      renderServicesAndBreaches(snap);
+      renderVitals(snap);
+      renderBreakdowns(snap);
+      renderFaultTable(snap.alerts || {});
+      renderPipelineTable(snap.alerts || {});
     }
 
     function scheduleNext() {
-      clearTimeout(timerId);
-      if (!paused) timerId = setTimeout(refresh, 3000);
+      clearTimeout(appState.pollTimer);
+      if (!appState.paused) appState.pollTimer = setTimeout(refresh, POLL_MS);
     }
 
     async function refresh() {
-      if (inFlight) return;
-      inFlight = true;
-      clearTimeout(timerId);
-      const banner = byId("error-banner"), controller = new AbortController();
-      const fetchTimer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      if (appState.inFlight) return;
+      appState.inFlight = true;
+      clearTimeout(appState.pollTimer);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      const banner = byId("error-banner");
       try {
-        const res = await fetch("/metrics-summary", {cache: "no-store", signal: controller.signal});
+        const res = await fetch("/metrics-summary", { cache: "no-store", signal: controller.signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const snap = await res.json(), ingUp = snap.ingestor.status === "up", predUp = snap.predictor.status === "up";
-        banner.style.display = "none";
-        setPill("pill-webhook", "Webhook", true, "");
-        setPill("pill-ingestor", "Ingestor", ingUp, snap.ingestor.error);
-        setPill("pill-predictor", "Predictor", predUp, snap.predictor.error);
-        lastUpdated = new Date(snap.generated_at).toLocaleTimeString();
+        const snap = await res.json();
+        appState.snapshot = snap;
+        appState.fetchError = null;
+        appState.lastSuccessMs = Date.now();
+        appState.lastUpdatedClock = new Date(snap.generated_at).toLocaleTimeString();
+        banner.hidden = true;
         updateStatusText();
-        renderKpis(snap.ingestor, snap.predictor, snap.alerts, ingUp, predUp);
-        renderPanels(snap.ingestor, snap.predictor, snap.alerts, ingUp, predUp);
-        renderTables(snap.alerts);
+        renderSnapshot(snap);
       } catch (err) {
-        setPill("pill-webhook", "Webhook", false, err.message);
-        banner.textContent = `Dashboard refresh failed: ${err.message}`;
-        banner.style.display = "block";
+        appState.fetchError = err.message;
+        setServiceState("pill-webhook", "down", "offline", err.message);
+        if (!appState.snapshot) {
+          const offline = { ingestor: { status: "unreachable" }, predictor: { status: "unreachable" }, alerts: { fault_total: 0, pipeline_total: 0 } };
+          setServiceState("pill-ingestor", "down", "unreachable", err.message);
+          setServiceState("pill-predictor", "down", "unreachable", err.message);
+          renderVitals(offline);
+          renderBreakdowns(offline);
+        }
+        const isFile = window.location.protocol === "file:";
+        byId("error-banner-text").textContent = isFile
+          ? `Opened via file:// — start labsense-webhook to load /metrics-summary (${err.message}).`
+          : `Refresh failed: ${err.message}`;
+        banner.hidden = false;
+        updateStatusText();
       } finally {
-        clearTimeout(fetchTimer);
-        inFlight = false;
+        clearTimeout(timeoutId);
+        appState.inFlight = false;
         scheduleNext();
       }
     }
 
     byId("btn-refresh").addEventListener("click", refresh);
+    byId("btn-retry").addEventListener("click", refresh);
     byId("btn-toggle").addEventListener("click", () => {
-      paused = !paused;
-      byId("btn-toggle").textContent = paused ? "Resume" : "Pause";
-      clearTimeout(timerId);
+      appState.paused = !appState.paused;
+      const btn = byId("btn-toggle");
+      btn.textContent = appState.paused ? "Resume" : "Pause";
+      btn.setAttribute("aria-pressed", String(appState.paused));
+      clearTimeout(appState.pollTimer);
       updateStatusText();
-      if (!paused) refresh();
+      byId("live-region").textContent = appState.paused ? "Auto-refresh paused." : "Auto-refresh resumed.";
+      if (!appState.paused) refresh();
     });
+
+    byId("btn-snapshot").addEventListener("click", ev => {
+      openPayloadDialog("Latest /metrics-summary snapshot", appState.snapshot || { status: "no snapshot yet" }, ev.currentTarget);
+    });
+
+    byId("alert-filter").addEventListener("input", ev => {
+      appState.filterText = ev.target.value;
+      renderFaultTable(appState.snapshot ? appState.snapshot.alerts : {});
+    });
+
+    byId("btn-clear-mote").addEventListener("click", () => {
+      appState.selectedMote = null;
+      renderFaultTable(appState.snapshot ? appState.snapshot.alerts : {});
+      if (appState.snapshot) renderBreakdowns(appState.snapshot);
+    });
+
+    byId("btn-close-dlg").addEventListener("click", closePayloadDialog);
+    byId("btn-copy-json").addEventListener("click", copyDialogPayload);
+    byId("payload-dialog").addEventListener("close", () => {
+      const opener = appState.dialogOpener;
+      appState.dialogOpener = null;
+      if (opener && opener.isConnected && typeof opener.focus === "function") opener.focus();
+    });
+
+    for (const el of document.querySelectorAll(".js-only")) el.hidden = false;
+    renderFaultTable({});
+    renderPipelineTable({});
     refresh();
+    (function tickFreshness() {
+      updateStatusText();
+      setTimeout(tickFreshness, 1000);
+    })();
   </script>
 </body>
 </html>
