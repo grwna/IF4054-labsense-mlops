@@ -1,16 +1,14 @@
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-import gc
 import gzip
 import json
 import logging
 import os
 from pathlib import Path
-import time
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import httpx
-from prometheus_client import REGISTRY, CollectorRegistry, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import REGISTRY
+from prometheus_client.parser import text_string_to_metric_families
 import pyarrow.parquet as pq
 from pydantic import ValidationError
 import pytest
@@ -47,7 +45,6 @@ from labsense.ingestion.streamer import (
 from labsense.ingestion import webhook as webhook_mod
 from labsense.ingestion.webhook import (
     WebhookConfig,
-    _HistogramAccumulator,
     _build_arg_parser as _build_webhook_arg_parser,
     _config_from_args as _webhook_config_from_args,
     create_app as create_webhook_app,
@@ -1052,46 +1049,6 @@ def _pipeline_alert(alert_id: str, task_name: str = "feature_build") -> Pipeline
     )
 
 
-def _render_prom_metrics(
-    valid_total: int,
-    dlq_counts: dict[str, int],
-    ingest_latencies: list[float],
-    pred_counts: list[tuple[str, str, int]],
-    pred_latencies: list[float],
-    drift_psi: dict[str, float] | None = None,
-    detected_faults: dict[str, int] | None = None,
-) -> tuple[str, str]:
-    ing_reg = CollectorRegistry()
-    Counter("labsense_ingest_valid_total", "valid", registry=ing_reg).inc(valid_total)
-    dlq_counter = Counter("labsense_ingest_dlq_total", "dlq", ["reason"], registry=ing_reg)
-    for reason, count in dlq_counts.items():
-        dlq_counter.labels(reason=reason).inc(count)
-    ing_hist = Histogram(
-        "labsense_ingest_batch_latency_seconds", "lat", buckets=(0.01, 0.05, 0.1, 0.5), registry=ing_reg
-    )
-    for seconds in ingest_latencies:
-        ing_hist.observe(seconds)
-
-    pred_reg = CollectorRegistry()
-    pred_counter = Counter("labsense_predictions_total", "pred", ["moteid", "is_fault"], registry=pred_reg)
-    for moteid, is_fault, count in pred_counts:
-        pred_counter.labels(moteid=moteid, is_fault=is_fault).inc(count)
-    pred_hist = Histogram(
-        "labsense_prediction_latency_seconds", "lat", buckets=(0.005, 0.01, 0.025, 0.05, 0.1), registry=pred_reg
-    )
-    for seconds in pred_latencies:
-        pred_hist.observe(seconds)
-    if drift_psi:
-        psi_gauge = Gauge("labsense_drift_psi", "psi", ["feature"], registry=pred_reg)
-        for feature, psi_val in drift_psi.items():
-            psi_gauge.labels(feature=feature).set(psi_val)
-    if detected_faults:
-        fault_counter = Counter("labsense_faults_detected_total", "faults", ["moteid"], registry=pred_reg)
-        for moteid, count in detected_faults.items():
-            fault_counter.labels(moteid=moteid).inc(count)
-    return generate_latest(ing_reg).decode("utf-8"), generate_latest(pred_reg).decode("utf-8")
-
-
 def test_webhook_durable_jsonl_persistence_reload_and_corrupt_line_skip(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1162,267 +1119,57 @@ def test_webhook_durable_jsonl_persistence_reload_and_corrupt_line_skip(
             assert any(f"Skipping corrupt JSONL line {line_no}" in rec.message for rec in caplog.records)
         assert restarted_client.get("/health").json() == {"status": "ok", "fault_alerts": 2, "pipeline_alerts": 1}
         assert [row["alert_id"] for row in restarted_client.get("/alerts").json()] == ["f-1", "f-2"]
-        assert restarted_client.get("/metrics-summary").json()["alerts"]["fault_total"] == 2
         assert [row["alert_id"] for row in restarted_client.get("/pipeline-alerts").json()] == ["p-1"]
-
-
-def test_webhook_metrics_summary_scrapes_ingestor_predictor_and_rate_edges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(webhook_mod, "DEFAULT_RECENT_ALERT_LIMIT", 2)
-    ing1, pred1 = _render_prom_metrics(
-        valid_total=100,
-        dlq_counts={"missing": 3, "float_parsing": 2, "zero_err": 0},
-        ingest_latencies=[0.02, 0.04],
-        pred_counts=[("17", "True", 4), ("17", "false", 6), ("3", "true", 1)],
-        pred_latencies=[0.008, 0.02],
-        drift_psi={"temp_mean_5m": 0.24, "volt_mean_5m": 0.08},
-        detected_faults={"17": 0},
-    )
-    ing2, pred2 = _render_prom_metrics(
-        valid_total=350,
-        dlq_counts={"missing": 3, "float_parsing": 2},
-        ingest_latencies=[0.02, 0.04, 0.08],
-        pred_counts=[("17", "true", 5)],
-        pred_latencies=[0.01],
-        detected_faults={"17": 2, "9": 1},
-    )
-    ing_stale, _ = _render_prom_metrics(
-        valid_total=200, dlq_counts={}, ingest_latencies=[0.02], pred_counts=[], pred_latencies=[]
-    )
-    ing3, _ = _render_prom_metrics(
-        valid_total=1850, dlq_counts={}, ingest_latencies=[0.02], pred_counts=[], pred_latencies=[]
-    )
-    ing4, _ = _render_prom_metrics(
-        valid_total=3550, dlq_counts={}, ingest_latencies=[0.02], pred_counts=[], pred_latencies=[]
-    )
-    ing_gap, _ = _render_prom_metrics(
-        valid_total=13550, dlq_counts={}, ingest_latencies=[0.02], pred_counts=[], pred_latencies=[]
-    )
-    ing_reset, _ = _render_prom_metrics(
-        valid_total=20, dlq_counts={}, ingest_latencies=[], pred_counts=[], pred_latencies=[]
-    )
-
-    ing_responses = iter([ing1, ing2, ing2, ing_stale, ing3, ing4, ing_gap, ing_gap, ing_reset])
-    pred_responses = iter([pred1, pred2, pred2, pred2, pred2, pred2, pred2, pred2, pred2])
-    clock_ticks = iter([100.0, 110.0, 110.2, 108.0, 125.0, 142.0, 242.0, 245.0, 250.0])
-
-    def fake_scrape(url: str) -> str:
-        return next(ing_responses) if "8001" in url else next(pred_responses)
-
-    app = create_webhook_app(
-        WebhookConfig(runs_dir=tmp_path), scrape_fn=fake_scrape, clock_fn=lambda: next(clock_ticks)
-    )
-    with TestClient(app) as client:
-        for idx, mote in enumerate((17, 4, 17), start=1):
-            client.post("/alerts", json=_fault_alert(f"a-{idx}", moteid=mote, minute=10 + idx).model_dump(mode="json"))
-        client.post("/pipeline-alerts", json=_pipeline_alert("p-1").model_dump(mode="json"))
-
-        snap1 = client.get("/metrics-summary").json()
-        assert snap1["ingestor"]["status"] == "up"
-        assert snap1["ingestor"]["valid_total"] == 100 and snap1["ingestor"]["dlq_total"] == 5
-        assert snap1["ingestor"]["dlq_rate_pct"] == pytest.approx(4.76, abs=0.01)
-        assert snap1["ingestor"]["dlq_by_reason"] == {"float_parsing": 2, "missing": 3}
-        assert snap1["ingestor"]["ingest_rate_per_sec"] == 0.0
-        assert snap1["ingestor"]["batch_latency_avg_ms"] == pytest.approx(30.0)
-        assert (
-            snap1["ingestor"]["batch_latency_p95_ms"] is not None and snap1["ingestor"]["batch_latency_p95_ms"] <= 50.0
-        )
-        assert snap1["predictor"]["status"] == "up" and snap1["predictor"]["predictions_total"] == 11
-        assert snap1["predictor"]["fault_predictions_total"] == 5 and snap1["predictor"]["faults_by_mote"] == {
-            "3": 1,
-            "17": 4,
+        metrics_resp = restarted_client.get("/metrics")
+        assert metrics_resp.status_code == 200 and "text/plain" in metrics_resp.headers["content-type"]
+        samples = {
+            (sample.name, tuple(sorted(sample.labels.items()))): sample.value
+            for family in text_string_to_metric_families(metrics_resp.text)
+            for sample in family.samples
         }
-        assert snap1["predictor"]["latency_avg_ms"] == pytest.approx(14.0)
-        assert snap1["predictor"]["latency_p99_ms"] is not None and snap1["predictor"]["latency_p99_ms"] <= 25.0
-        assert snap1["predictor"]["drift_psi"] == {"temp_mean_5m": 0.24, "volt_mean_5m": 0.08}
-        assert snap1["alerts"]["fault_total"] == 3 and snap1["alerts"]["pipeline_total"] == 1
-        assert snap1["alerts"]["faults_by_mote"] == {"4": 1, "17": 2}
-        assert [row["alert_id"] for row in snap1["alerts"]["recent_faults"]] == ["a-3", "a-2"]
-
-        snap2 = client.get("/metrics-summary").json()
-        assert snap2["ingestor"]["ingest_rate_per_sec"] == pytest.approx(25.0)
-        assert snap2["predictor"]["faults_by_mote"] == {"9": 1, "17": 2}
-
-        assert client.get("/metrics-summary").json()["ingestor"]["ingest_rate_per_sec"] == pytest.approx(25.0)
-        assert client.get("/metrics-summary").json()["ingestor"]["ingest_rate_per_sec"] == pytest.approx(25.0)
-        assert client.get("/metrics-summary").json()["ingestor"]["ingest_rate_per_sec"] == pytest.approx(70.0)
-        assert client.get("/metrics-summary").json()["ingestor"]["ingest_rate_per_sec"] == pytest.approx(100.0)
-        assert client.get("/metrics-summary").json()["ingestor"]["ingest_rate_per_sec"] == 0.0
-        assert client.get("/metrics-summary").json()["ingestor"]["ingest_rate_per_sec"] == 0.0
-
-        snap_reset = client.get("/metrics-summary").json()
-        assert snap_reset["ingestor"]["ingest_rate_per_sec"] == 0.0
-        assert snap_reset["ingestor"]["batch_latency_avg_ms"] is None
-        assert snap_reset["ingestor"]["batch_latency_p95_ms"] is None
-
-    call_order: list[str] = []
-
-    def ordered_clock() -> float:
-        call_order.append("clock")
-        return 10.0
-
-    def ordered_scrape(url: str) -> str:
-        if "8001" in url:
-            call_order.append("scrape")
-            return ing1
-        return pred1
-
-    with TestClient(
-        create_webhook_app(WebhookConfig(runs_dir=tmp_path), scrape_fn=ordered_scrape, clock_fn=ordered_clock)
-    ) as ordered_client:
-        assert ordered_client.get("/metrics-summary").status_code == 200
-    assert call_order == ["clock", "scrape"]
+        assert samples[("labsense_webhook_fault_alerts_total", ())] == 2.0
+        assert samples[("labsense_webhook_pipeline_alerts_total", ())] == 1.0
+        assert samples[("labsense_webhook_fault_alerts_by_mote_total", (("moteid", "17"),))] == 1.0
+        assert samples[("labsense_webhook_fault_alerts_by_mote_total", (("moteid", "4"),))] == 1.0
 
 
-def test_webhook_metrics_summary_unreachable_nonfinite_and_histogram_edges(tmp_path: Path) -> None:
-    def failing_scrape(url: str) -> str:
-        if "8001" in url:
-            raise httpx.ConnectError("connection refused")
-        raise httpx.InvalidURL("bad port")
-
-    with TestClient(create_webhook_app(WebhookConfig(runs_dir=tmp_path), scrape_fn=failing_scrape)) as client:
-        client.post("/alerts", json=_fault_alert("a-1", moteid=7).model_dump(mode="json"))
-        snap = client.get("/metrics-summary").json()
-        assert snap["ingestor"]["status"] == "unreachable" and "connection refused" in snap["ingestor"]["error"]
-        assert snap["ingestor"]["valid_total"] is None and snap["ingestor"]["dlq_total"] is None
-        assert snap["ingestor"]["dlq_rate_pct"] is None and snap["ingestor"]["ingest_rate_per_sec"] is None
-        assert snap["predictor"]["status"] == "unreachable" and "bad port" in snap["predictor"]["error"]
-        assert snap["predictor"]["predictions_total"] is None and snap["predictor"]["fault_predictions_total"] is None
-        assert snap["alerts"]["fault_total"] == 1 and snap["alerts"]["faults_by_mote"] == {"7": 1}
-
-    def nonfinite_scrape(url: str) -> str:
-        if "8001" in url:
-            return (
-                "labsense_ingest_valid_total 10\n"
-                "labsense_ingest_batch_latency_seconds_sum NaN\n"
-                "labsense_ingest_batch_latency_seconds_count 5\n"
-                'labsense_ingest_batch_latency_seconds_bucket{le="0.01"} NaN\n'
-                'labsense_ingest_batch_latency_seconds_bucket{le="0.05"} 5\n'
-                'labsense_ingest_batch_latency_seconds_bucket{le="+Inf"} 5\n'
-            )
-        return (
-            'labsense_drift_psi{feature="temp_mean_5m"} NaN\n'
-            'labsense_drift_psi{feature="volt_mean_5m"} +Inf\n'
-            'labsense_drift_psi{feature="hum_mean_5m"} 0.15\n'
-            "labsense_prediction_latency_seconds_sum 0.04\n"
-            "labsense_prediction_latency_seconds_count 2\n"
-        )
-
-    with TestClient(create_webhook_app(WebhookConfig(runs_dir=tmp_path), scrape_fn=nonfinite_scrape)) as nf_client:
-        nf_snap = nf_client.get("/metrics-summary").json()
-        assert nf_snap["ingestor"]["status"] == "up"
-        assert nf_snap["ingestor"]["batch_latency_avg_ms"] is None
-        assert nf_snap["ingestor"]["batch_latency_p95_ms"] is None
-        assert nf_snap["predictor"]["status"] == "up" and nf_snap["predictor"]["drift_psi"] == {"hum_mean_5m": 0.15}
-        assert nf_snap["predictor"]["latency_avg_ms"] == pytest.approx(20.0)
-
-    with TestClient(
-        create_webhook_app(WebhookConfig(runs_dir=tmp_path), scrape_fn=lambda _: "labsense_ingest_valid_total +Inf\n")
-    ) as inf_client:
-        assert inf_client.get("/metrics-summary").json()["ingestor"]["status"] == "unreachable"
-
-    overflow_hist = _HistogramAccumulator(
-        "x", total_sum=2.0, total_count=1.0, inf_count=1.0, bucket_counts={0.05: 0.0, 0.5: 0.0}
-    )
-    assert overflow_hist.quantile_ms(0.99) == 500.0
-    assert _HistogramAccumulator("x").quantile_ms(0.95) is None
-
-
-def test_webhook_dashboard_concurrency_lifecycle_validation_and_cli(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_webhook_metrics_exposition_bounds_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(webhook_mod.app, FastAPI)
-    assert "/dashboard" in {getattr(route, "path", None) for route in webhook_mod.app.routes}
-    assert "/metrics-summary" in webhook_mod.app.openapi()["paths"]
+    route_paths = {getattr(route, "path", None) for route in webhook_mod.app.routes}
+    assert {"/alerts", "/pipeline-alerts", "/health", "/metrics"} <= route_paths
+    assert "/dashboard" not in route_paths and "/metrics-summary" not in route_paths
 
-    gc.collect()
-    open_before = sum(1 for obj in gc.get_objects() if type(obj) is httpx.Client and not obj.is_closed)
-    webhook_mod.app.state.reset()
-    non_lifespan_client = TestClient(webhook_mod.app)
-    assert non_lifespan_client.get("/health").status_code == 200
-    open_during = sum(1 for obj in gc.get_objects() if type(obj) is httpx.Client and not obj.is_closed)
-    assert open_during == open_before + 1
-    webhook_mod.app.state.reset()
-    gc.collect()
-    open_after = sum(1 for obj in gc.get_objects() if type(obj) is httpx.Client and not obj.is_closed)
-    assert open_after == open_before
-
+    monkeypatch.setattr(webhook_mod, "RECENT_ALERT_METRIC_LIMIT", 2)
     cfg = WebhookConfig(runs_dir=tmp_path)
     with TestClient(create_webhook_app(cfg)) as client:
-        resp = client.get("/dashboard")
-        assert resp.status_code == 200 and "text/html" in resp.headers["content-type"]
-        assert "/metrics-summary" in resp.text and "LabSense Operational Metrics" in resp.text
-        assert "innerHTML" not in resp.text and "setInterval" not in resp.text
-        assert "AbortController" in resp.text and "updateStatusText" in resp.text and "fmtNum" in resp.text
-        assert 'data-fetch-timeout-ms="5000"' in resp.text
-        assert "document.body.dataset.fetchTimeoutMs" in resp.text
-        assert "Ingestor unreachable." in resp.text and "Predictor unreachable." in resp.text
-        assert "No fault alerts recorded (predictor unreachable)." in resp.text
-        assert "pill-webhook" in resp.text and "lifetime avg / tail" in resp.text
+        for idx, mote in enumerate((17, 4, 17), start=1):
+            client.post("/alerts", json=_fault_alert(f"a-{idx}", moteid=mote, minute=10 + idx).model_dump(mode="json"))
+        for idx in range(1, 4):
+            client.post(
+                "/pipeline-alerts",
+                json=_pipeline_alert(f"p-{idx}", task_name=f"task_{idx}").model_dump(mode="json"),
+            )
 
-    with TestClient(
-        create_webhook_app(WebhookConfig(runs_dir=tmp_path, scrape_timeout_seconds=8.0))
-    ) as high_timeout_client:
-        high_timeout_html = high_timeout_client.get("/dashboard").text
-        assert 'data-fetch-timeout-ms="10000"' in high_timeout_html
-        assert webhook_mod.DASHBOARD_PATH.is_file()
-        assert 'data-fetch-timeout-ms="5000"' in webhook_mod.DASHBOARD_PATH.read_text(encoding="utf-8")
+        resp = client.get("/metrics")
+        assert resp.status_code == 200
+        families = {family.name: family for family in text_string_to_metric_families(resp.text)}
+        recent_faults = families["labsense_webhook_recent_fault_alert"].samples
+        recent_pipes = families["labsense_webhook_recent_pipeline_alert"].samples
+        assert [s.labels["alert_id"] for s in recent_faults] == ["a-3", "a-2"]
+        assert recent_faults[0].value == pytest.approx(0.96)
+        assert recent_faults[0].labels["lokasi"] == "(1.5, 8.0)"
+        assert "temp_diff_nb=6.40" in recent_faults[0].labels["fitur_menyimpang"]
+        assert [s.labels["alert_id"] for s in recent_pipes] == ["p-3", "p-2"]
 
-    def slow_scrape(url: str) -> str:
-        time.sleep(0.15)
-        return "labsense_ingest_valid_total 1\n" if "8001" in url else "labsense_predictions_total 0\n"
+        by_mote = {
+            s.labels["moteid"]: s.value
+            for s in families["labsense_webhook_fault_alerts_by_mote"].samples
+            if s.name.endswith("_total")
+        }
+        assert by_mote == {"4": 1.0, "17": 2.0}
 
-    with TestClient(create_webhook_app(cfg, scrape_fn=slow_scrape)) as parallel_client:
-        started = time.perf_counter()
-        assert parallel_client.get("/metrics-summary").status_code == 200
-        assert (time.perf_counter() - started) < 0.28
-
-    holder = webhook_mod._StateHolder(cfg, None, time.monotonic)
-    state = holder.get()
-    assert state.http_client is not None and state.http_client.follow_redirects is True
-    seen_urls: list[str] = []
-
-    def fake_client_get(url: str) -> httpx.Response:
-        seen_urls.append(url)
-        return httpx.Response(200, text="ok", request=httpx.Request("GET", url))
-
-    monkeypatch.setattr(state.http_client, "get", fake_client_get)
-    assert state.scrape("http://predictor:8000/metrics") == "ok" and seen_urls == ["http://predictor:8000/metrics"]
-    holder.close()
-    assert state.http_client.is_closed
-
-    for bad_cfg in (
-        WebhookConfig(runs_dir=tmp_path, scrape_timeout_seconds=0.0),
-        WebhookConfig(runs_dir=tmp_path, scrape_timeout_seconds=float("nan")),
-        WebhookConfig(runs_dir=tmp_path, scrape_timeout_seconds=float("inf")),
-        WebhookConfig(runs_dir=tmp_path, ingestor_metrics_url="ftp://bad"),
-        WebhookConfig(runs_dir=tmp_path, ingestor_metrics_url="http://"),
-        WebhookConfig(runs_dir=tmp_path, ingestor_metrics_url="http://:8001/metrics"),
-        WebhookConfig(runs_dir=tmp_path, predictor_metrics_url="http://localhost:abc/metrics"),
-    ):
-        with pytest.raises(ValueError):
-            create_webhook_app(bad_cfg)
-
-    monkeypatch.setenv("INGESTOR_METRICS_URL", "ftp://stale-env")
-    monkeypatch.setenv("WEBHOOK_SCRAPE_TIMEOUT_SECONDS", "not-a-float")
     monkeypatch.setenv("WEBHOOK_PORT", "not-an-int")
     with pytest.raises(ValueError, match="port"):
         webhook_main(["--port", "70000"])
-    args = _build_webhook_arg_parser().parse_args(
-        [
-            "--runs-dir",
-            str(tmp_path / "r"),
-            "--ingestor-metrics-url",
-            "http://ingestor:8001/metrics",
-            "--predictor-metrics-url",
-            "http://predictor:8000/metrics",
-            "--scrape-timeout",
-            "2.5",
-        ]
-    )
-    parsed_cfg = _webhook_config_from_args(args)
-    assert parsed_cfg.runs_dir == tmp_path / "r"
-    assert parsed_cfg.ingestor_metrics_url == "http://ingestor:8001/metrics"
-    assert parsed_cfg.predictor_metrics_url == "http://predictor:8000/metrics"
-    assert parsed_cfg.scrape_timeout_seconds == 2.5
+    args = _build_webhook_arg_parser().parse_args(["--runs-dir", str(tmp_path / "r")])
+    assert _webhook_config_from_args(args).runs_dir == tmp_path / "r"
