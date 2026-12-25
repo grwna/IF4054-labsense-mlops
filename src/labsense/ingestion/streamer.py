@@ -14,7 +14,7 @@ import signal
 import time
 from typing import Protocol, TextIO
 from pydantic import ValidationError
-from labsense.contracts import SensorReadingContract
+from labsense.contracts import SENSOR_RAW_TOPIC, SensorReadingContract
 from labsense.ingestion.chaos import (
     MALFORMED_KEY,
     ChaosBatch,
@@ -62,7 +62,7 @@ class StreamerConfig:
     truth_log_path: Path = Path("runs/truth_log.jsonl")
     session_path: Path = Path("runs/streamer_session.json")
     bootstrap_servers: str = "localhost:19092"
-    topic: str = "sensor-raw"
+    topic: str = SENSOR_RAW_TOPIC
     speed_factor: float = 60.0
     seed: int | None = None
     max_events: int | None = None
@@ -437,7 +437,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         "--session-path", type=Path, default=Path(os.getenv("STREAMER_SESSION_PATH", "runs/streamer_session.json"))
     )
     parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:19092"))
-    parser.add_argument("--topic", default=os.getenv("STREAMER_TOPIC", "sensor-raw"))
+    parser.add_argument("--topic", default=os.getenv("STREAMER_TOPIC", SENSOR_RAW_TOPIC))
     parser.add_argument("--speed-factor", type=float, default=float(os.getenv("STREAMER_SPEED_FACTOR", "60.0")))
     parser.add_argument("--seed", type=int, default=_optional_int_env("STREAMER_SEED"))
     parser.add_argument("--max-events", type=int, default=_optional_int_env("STREAMER_MAX_EVENTS"))

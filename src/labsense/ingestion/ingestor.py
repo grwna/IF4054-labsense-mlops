@@ -14,7 +14,14 @@ from prometheus_client import Counter, Histogram, start_http_server
 import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import ValidationError
-from labsense.contracts import DLQEnvelope, SensorReadingContract
+from labsense.contracts import (
+    DLQ_STORAGE_ROOT,
+    RAW_STORAGE_ROOT,
+    SENSOR_DLQ_TOPIC,
+    SENSOR_RAW_TOPIC,
+    DLQEnvelope,
+    SensorReadingContract,
+)
 from labsense.ingestion.chaos import ensure_utc
 from labsense.ingestion.streamer import (
     DEFAULT_PARTITIONS,
@@ -89,11 +96,11 @@ class BrokerConsumerPort(Protocol):
 
 @dataclass(frozen=True)
 class IngestorConfig:
-    raw_dir: Path = Path("data/raw")
-    dlq_dir: Path = Path("data/dlq")
+    raw_dir: Path = Path(RAW_STORAGE_ROOT)
+    dlq_dir: Path = Path(DLQ_STORAGE_ROOT)
     bootstrap_servers: str = "localhost:19092"
-    source_topic: str = "sensor-raw"
-    dlq_topic: str = "sensor-dlq"
+    source_topic: str = SENSOR_RAW_TOPIC
+    dlq_topic: str = SENSOR_DLQ_TOPIC
     group_id: str = "labsense-ingestor"
     max_batch_records: int = 500
     max_batch_age_seconds: float = 2.0
@@ -344,11 +351,11 @@ def run_ingestor(
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="labsense-ingestor")
-    parser.add_argument("--raw-dir", type=Path, default=Path(os.getenv("INGESTOR_RAW_DIR", "data/raw")))
-    parser.add_argument("--dlq-dir", type=Path, default=Path(os.getenv("INGESTOR_DLQ_DIR", "data/dlq")))
+    parser.add_argument("--raw-dir", type=Path, default=Path(os.getenv("INGESTOR_RAW_DIR", RAW_STORAGE_ROOT)))
+    parser.add_argument("--dlq-dir", type=Path, default=Path(os.getenv("INGESTOR_DLQ_DIR", DLQ_STORAGE_ROOT)))
     parser.add_argument("--bootstrap-servers", default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:19092"))
-    parser.add_argument("--source-topic", default=os.getenv("INGESTOR_SOURCE_TOPIC", "sensor-raw"))
-    parser.add_argument("--dlq-topic", default=os.getenv("INGESTOR_DLQ_TOPIC", "sensor-dlq"))
+    parser.add_argument("--source-topic", default=os.getenv("INGESTOR_SOURCE_TOPIC", SENSOR_RAW_TOPIC))
+    parser.add_argument("--dlq-topic", default=os.getenv("INGESTOR_DLQ_TOPIC", SENSOR_DLQ_TOPIC))
     parser.add_argument("--group-id", default=os.getenv("INGESTOR_GROUP_ID", "labsense-ingestor"))
     parser.add_argument("--max-batch-records", type=int, default=int(os.getenv("INGESTOR_MAX_BATCH_RECORDS", "500")))
     parser.add_argument(

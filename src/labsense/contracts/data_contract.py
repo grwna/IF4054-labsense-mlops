@@ -1,8 +1,25 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import math
-from typing import Any
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Annotated, Any
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, field_validator
+
+
+def require_utc(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("datetime must be timezone-aware")
+    return value.astimezone(timezone.utc)
+
+
+UtcDatetime = Annotated[
+    datetime,
+    AfterValidator(require_utc),
+    PlainSerializer(
+        lambda dt: dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        return_type=str,
+        when_used="json",
+    ),
+]
 
 
 def build_event_id(moteid: int, epoch: int, event_time: datetime | str) -> str:
@@ -14,8 +31,8 @@ def build_event_id(moteid: int, epoch: int, event_time: datetime | str) -> str:
 class SensorReadingContract(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    event_time: datetime
-    send_time: datetime
+    event_time: UtcDatetime
+    send_time: UtcDatetime
     epoch: int = Field(ge=0)
     moteid: int = Field(ge=1, le=54)
     temperature: float
@@ -44,4 +61,4 @@ class DLQEnvelope(BaseModel):
     topic: str
     partition: int
     offset: int
-    ingest_time: datetime
+    ingest_time: UtcDatetime

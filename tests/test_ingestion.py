@@ -476,7 +476,7 @@ def test_chaos_c01_to_c08_warnings_and_explicit_window(tmp_path: Path, caplog: p
             "fault_type": "offset",
             "target_motes": [],
             "magnitude": 6.0,
-            "start_event_time": "2004-03-17T08:05:00",
+            "start_event_time": "2004-03-17T08:05:00Z",
             "duration_minutes": 5,
             "seed": 9,
         },

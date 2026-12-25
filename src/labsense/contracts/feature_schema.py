@@ -1,9 +1,17 @@
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from labsense.contracts.data_contract import UtcDatetime
 
 WINDOW_MINUTES = 5
 NEIGHBOR_RADIUS_METERS = 10.0
 FALLBACK_NEIGHBOR_K = 3
+
+
+def validate_window_start(value: datetime) -> datetime:
+    if value.minute % WINDOW_MINUTES != 0 or value.second != 0 or value.microsecond != 0:
+        raise ValueError(f"window_start must align to a {WINDOW_MINUTES}-minute boundary with zero seconds")
+    return value
+
 
 FEATURE_COLUMNS: tuple[str, ...] = (
     "temp_mean_5m",
@@ -41,7 +49,7 @@ class FeatureWindowRow(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     moteid: int = Field(ge=1, le=54)
-    window_start: datetime
+    window_start: UtcDatetime
     temp_mean_5m: float
     temp_std_5m: float = Field(ge=0.0)
     temp_diff_nb: float
@@ -53,3 +61,8 @@ class FeatureWindowRow(BaseModel):
     nb_active_count: int = Field(ge=0)
     x: float
     y: float
+
+    @field_validator("window_start")
+    @classmethod
+    def check_window_boundary(cls, value: datetime) -> datetime:
+        return validate_window_start(value)

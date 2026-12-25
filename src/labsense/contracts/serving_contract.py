@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from labsense.contracts.data_contract import UtcDatetime
+from labsense.contracts.feature_schema import validate_window_start
 
 
 class SensorLocation(BaseModel):
@@ -18,17 +20,27 @@ class PredictRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     moteid: int = Field(ge=1, le=54)
-    window_start: datetime
+    window_start: UtcDatetime
     features: dict[str, float] | None = None
+
+    @field_validator("window_start")
+    @classmethod
+    def check_window_boundary(cls, value: datetime) -> datetime:
+        return validate_window_start(value)
 
 
 class PredictResponse(BaseModel):
     moteid: int = Field(ge=1, le=54)
-    window_start: datetime
+    window_start: UtcDatetime
     fault_score: float = Field(ge=0.0, le=1.0)
     is_fault: bool
     deviating_features: list[DeviatingFeature] = Field(default_factory=list)
     model_version: str
+
+    @field_validator("window_start")
+    @classmethod
+    def check_window_boundary(cls, value: datetime) -> datetime:
+        return validate_window_start(value)
 
 
 class PredictBatchRequest(BaseModel):
@@ -44,7 +56,7 @@ class FaultAlertPayload(BaseModel):
     alert_type: Literal["possible_sensor_fault"] = "possible_sensor_fault"
     moteid: int = Field(ge=1, le=54)
     lokasi: SensorLocation
-    waktu: datetime
+    waktu: UtcDatetime
     fitur_menyimpang: list[DeviatingFeature]
     fault_score: float = Field(ge=0.0, le=1.0)
     model_version: str
@@ -57,8 +69,8 @@ class PipelineAlertPayload(BaseModel):
     flow_name: str
     task_name: str
     run_id: str
-    interval_start: datetime
-    interval_end: datetime
+    interval_start: UtcDatetime
+    interval_end: UtcDatetime
     error_type: str
     message: str
-    occurred_at: datetime
+    occurred_at: UtcDatetime
