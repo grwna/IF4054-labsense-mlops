@@ -1,5 +1,6 @@
 # Architecture Decision Records (ADR)
 
+
 Record one ADR per mandatory component using [ADR-00-template.md](ADR-00-template.md).
 
 ## Planned Entries
